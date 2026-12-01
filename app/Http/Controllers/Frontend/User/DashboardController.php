@@ -99,6 +99,9 @@ class DashboardController
             },
             'orderItem.order.user' => function ($query) {
                 $query->withTrashed();
+            },
+            'orderItem.order' => function ($query) {
+                $query->where('status', '!=', config('enums.order_status.cancelled'));
             }
         ])
         ->where(function ($query) use ($storeId) {
@@ -122,6 +125,9 @@ class DashboardController
             },
             'orderItem.order.user' => function ($query) {
                 $query->withTrashed();
+            },
+            'orderItem.order' => function ($query) {
+                $query->where('status', '!=', config('enums.order_status.cancelled'));
             }
         ])
         ->where(function ($query) use ($storeId) {
@@ -143,6 +149,9 @@ class DashboardController
             },
             'orderItem.order.user' => function ($query) {
                 $query->withTrashed();
+            },
+            'orderItem.order' => function ($query) {
+                $query->where('status', '!=', config('enums.order_status.cancelled'));
             }
         ])
         ->where(function ($query) use ($storeId) {
