@@ -102,7 +102,9 @@ class DashboardController
             }
         ])
         ->where(function ($query) use ($storeId) {
-            $query->whereHas('orderItem.order.status', '!=', config('enums.order_status.cancelled'));
+            $query->whereHas('orderItem.order', function ($query) {
+                $query->where('status', '!=', config('enums.order_status.cancelled'));
+            });
             if ($storeId) {
                 $query->whereHas('orderItem.order.store', function ($query) use ($storeId) {
                     $query->where('id', $storeId);
@@ -126,7 +128,9 @@ class DashboardController
             }
         ])
         ->where(function ($query) use ($storeId) {
-            $query->whereHas('orderItem.order.status', '!=', config('enums.order_status.cancelled'));
+            $query->whereHas('orderItem.order', function ($query) {
+                $query->where('status', '!=', config('enums.order_status.cancelled'));
+            });
             if ($storeId) {
                 $query->whereHas('orderItem.order.store', function ($query) use ($storeId) {
                     $query->where('id', $storeId);
@@ -148,7 +152,9 @@ class DashboardController
             }
         ])
         ->where(function ($query) use ($storeId) {
-            $query->whereHas('orderItem.order.status', '!=', config('enums.order_status.cancelled'));
+            $query->whereHas('orderItem.order', function ($query) {
+                $query->where('status', '!=', config('enums.order_status.cancelled'));
+            });
             if ($storeId) {
                 $query->whereHas('orderItem.order.store', function ($query) use ($storeId) {
                     $query->where('id', $storeId);
