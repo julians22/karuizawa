@@ -102,13 +102,13 @@ class DashboardController
             }
         ])
         ->where(function ($query) use ($storeId) {
+            $query->whereHas('orderItem.order.status', '!=', config('enums.order_status.cancelled'));
             if ($storeId) {
                 $query->whereHas('orderItem.order.store', function ($query) use ($storeId) {
                     $query->where('id', $storeId);
                 });
             }
         })
-        ->where('orderItem.order.status', '!=', config('enums.order_status.cancelled'))
         ->whereDate('created_at', '=', $request->date)->orderBy('created_at', 'desc')->get();
         $dataConfig = config('karuizawa-default-master');
 
@@ -126,13 +126,13 @@ class DashboardController
             }
         ])
         ->where(function ($query) use ($storeId) {
+            $query->whereHas('orderItem.order.status', '!=', config('enums.order_status.cancelled'));
             if ($storeId) {
                 $query->whereHas('orderItem.order.store', function ($query) use ($storeId) {
                     $query->where('id', $storeId);
                 });
             }
         })
-        ->where('orderItem.order.status', '!=', config('enums.order_status.cancelled'))
         ->whereDate('created_at', '=', $request->date)->orderBy('created_at', 'desc')->get();
         $dataConfigOuter = config('karuizawa-outer-shirt-master');
         $totalAllSemiCustom += $semiCustomOuter->count();
@@ -148,13 +148,13 @@ class DashboardController
             }
         ])
         ->where(function ($query) use ($storeId) {
+            $query->whereHas('orderItem.order.status', '!=', config('enums.order_status.cancelled'));
             if ($storeId) {
                 $query->whereHas('orderItem.order.store', function ($query) use ($storeId) {
                     $query->where('id', $storeId);
                 });
             }
         })
-        ->where('orderItem.order.status', '!=', config('enums.order_status.cancelled'))
         ->whereDate('created_at', '=', $request->date)->orderBy('created_at', 'desc')->get();
         $dataConfigLightJacket = config('karuizawa-light-jacket-master');
         $totalAllSemiCustom += $semiCustomLightJacket->count();
