@@ -99,9 +99,6 @@ class DashboardController
             },
             'orderItem.order.user' => function ($query) {
                 $query->withTrashed();
-            },
-            'orderItem.order' => function ($query) {
-                $query->where('status', '!=', config('enums.order_status.cancelled'));
             }
         ])
         ->where(function ($query) use ($storeId) {
@@ -111,6 +108,7 @@ class DashboardController
                 });
             }
         })
+        ->where('orderItem.order.status', '!=', config('enums.order_status.cancelled'))
         ->whereDate('created_at', '=', $request->date)->orderBy('created_at', 'desc')->get();
         $dataConfig = config('karuizawa-default-master');
 
@@ -125,9 +123,6 @@ class DashboardController
             },
             'orderItem.order.user' => function ($query) {
                 $query->withTrashed();
-            },
-            'orderItem.order' => function ($query) {
-                $query->where('status', '!=', config('enums.order_status.cancelled'));
             }
         ])
         ->where(function ($query) use ($storeId) {
@@ -137,6 +132,7 @@ class DashboardController
                 });
             }
         })
+        ->where('orderItem.order.status', '!=', config('enums.order_status.cancelled'))
         ->whereDate('created_at', '=', $request->date)->orderBy('created_at', 'desc')->get();
         $dataConfigOuter = config('karuizawa-outer-shirt-master');
         $totalAllSemiCustom += $semiCustomOuter->count();
@@ -149,9 +145,6 @@ class DashboardController
             },
             'orderItem.order.user' => function ($query) {
                 $query->withTrashed();
-            },
-            'orderItem.order' => function ($query) {
-                $query->where('status', '!=', config('enums.order_status.cancelled'));
             }
         ])
         ->where(function ($query) use ($storeId) {
@@ -161,6 +154,7 @@ class DashboardController
                 });
             }
         })
+        ->where('orderItem.order.status', '!=', config('enums.order_status.cancelled'))
         ->whereDate('created_at', '=', $request->date)->orderBy('created_at', 'desc')->get();
         $dataConfigLightJacket = config('karuizawa-light-jacket-master');
         $totalAllSemiCustom += $semiCustomLightJacket->count();
