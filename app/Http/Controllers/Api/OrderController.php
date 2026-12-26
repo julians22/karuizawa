@@ -54,14 +54,17 @@ class OrderController extends Controller
             })
             ->when($request->keyword, function ($query) use ($request) {
                 // we can search through customer name, email, phone
-                return $query->where('id', 'like', "%$request->keyword%")
-                    ->orWhere('order_number', 'like', "%$request->keyword%")
-                    ->orWhereHas('customer', function ($query) use ($request) {
-                        $query->where('full_name', 'like', "%$request->keyword%")
-                            ->orWhere('email', 'like', "%$request->keyword%")
-                            ->orWhere('phone', 'like', "%$request->keyword%");
-                    });
+                return $query->where(function ($query) use ($request) {
+                    $query->where('id', 'like', "%$request->keyword%")
+                        ->orWhere('order_number', 'like', "%$request->keyword%")
+                        ->orWhereHas('customer', function ($query) use ($request) {
+                            $query->where('full_name', 'like', "%$request->keyword%")
+                                ->orWhere('email', 'like', "%$request->keyword%")
+                                ->orWhere('phone', 'like', "%$request->keyword%");
+                        });
+                });
             })
+            ->where('crew_fulfillment', false)
             ->orderBy('created_at', 'desc')
             ->paginate(5);
 
@@ -96,7 +99,7 @@ class OrderController extends Controller
         ]);
 
 
-        $order = Order::findOrFail($request->order_id);
+        $order = Order::where('crew_fulfillment', false)->findOrFail($request->order_id);
 
         if ($order->isPaymentComplete()) {
             return response()->json([
@@ -159,14 +162,17 @@ class OrderController extends Controller
             })
             ->when($request->keyword, function ($query) use ($request) {
                 // we can search through customer name, email, phone
-                return $query->where('id', 'like', "%$request->keyword%")
-                    ->orWhere('order_number', 'like', "%$request->keyword%")
-                    ->orWhereHas('customer', function ($query) use ($request) {
-                        $query->where('full_name', 'like', "%$request->keyword%")
-                            ->orWhere('email', 'like', "%$request->keyword%")
-                            ->orWhere('phone', 'like', "%$request->keyword%");
-                    });
+                return $query->where(function ($query) use ($request) {
+                    $query->where('id', 'like', "%$request->keyword%")
+                        ->orWhere('order_number', 'like', "%$request->keyword%")
+                        ->orWhereHas('customer', function ($query) use ($request) {
+                            $query->where('full_name', 'like', "%$request->keyword%")
+                                ->orWhere('email', 'like', "%$request->keyword%")
+                                ->orWhere('phone', 'like', "%$request->keyword%");
+                        });
+                });
             })
+            ->where('crew_fulfillment', false)
             ->where('status', 'pending')
             ->orderBy('created_at', 'desc')
             ->paginate(10);
@@ -179,6 +185,7 @@ class OrderController extends Controller
     public function show($id)
     {
         $order = Order::with('orderItems.product')
+            ->where('crew_fulfillment', false)
             ->findOrFail($id);
 
         return response()->json($order);

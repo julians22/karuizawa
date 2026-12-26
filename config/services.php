@@ -84,5 +84,6 @@ return [
         // Shared token expected in the Authorization header when the Kizoku
         // frontend relays Midtrans payment notifications to payments/confirm.
         'payment_token' => env('ONLINE_SALES_PAYMENT_TOKEN'),
+        'crew_fulfillment' => env('ONLINE_SALES_CREW_FULFILLMENT', false),
     ],
 ];

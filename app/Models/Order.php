@@ -29,13 +29,15 @@ class Order extends Model
         'accurate_order_number',
         'accurate_order_id',
         'accurate_sync_date',
-        'source'
+        'source',
+        'crew_fulfillment',
     ];
 
     protected $casts = [
         'discount_details' => 'array',
         'order_date' => 'datetime:Y-m-d h:i',
-        'accurate_sync_date' => 'datetime:Y-m-d H:i:s'
+        'accurate_sync_date' => 'datetime:Y-m-d H:i:s',
+        'crew_fulfillment' => 'boolean',
     ];
 
     protected $appends = ['down_payment_amount', 'completion_amount', 'remaining_amount'];
@@ -62,6 +64,16 @@ class Order extends Model
         return $this->belongsTo(User::class);
     }
 
+    public function pic()
+    {
+        return $this->belongsTo(User::class, 'pic_id');
+    }
+
+    public function crewShipmentItems()
+    {
+        return $this->hasMany(CrewShipmentBatchItem::class);
+    }
+
     public function payments()
     {
         return $this->hasMany(Payment::class);
@@ -80,6 +92,11 @@ class Order extends Model
     public function scopeOnline($query)
     {
         return $query->where('source', 'online');
+    }
+
+    public function scopePendingOnline($query)
+    {
+        return $query->online()->where('status', config('enums.order_status.pending'));
     }
 
     public function isOnline(): bool

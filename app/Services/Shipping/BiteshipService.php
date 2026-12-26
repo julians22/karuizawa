@@ -2,8 +2,10 @@
 
 namespace App\Services\Shipping;
 
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 /**
  * Thin client around the Biteship REST API.
@@ -78,7 +80,7 @@ class BiteshipService
         $response = $this->client()->post('/v1/orders', $payload);
 
         if (!$response->successful()) {
-            Log::error('Biteship createOrder failed', ['payload' => $payload, 'response' => $response->json()]);
+            Log::error('Biteship createOrder failed', ['status' => $response->status()]);
         }
 
         return [
@@ -87,6 +89,38 @@ class BiteshipService
             'request' => $payload,
             'response' => $response->json() ?? [],
         ];
+    }
+
+    public function createBulkShippingLabels(array $orderIds): array
+    {
+        return $this->responseData($this->client()->timeout(30)->post('/v1/bulk_shipping_labels', [
+            'order_ids' => $orderIds,
+            'settings' => [
+                'paper_size' => '10x15cm',
+                'items_shown' => true,
+                'censor_receiver_name' => true,
+            ],
+        ]));
+    }
+
+    public function getBulkShippingLabels(string $labelId): array
+    {
+        return $this->responseData($this->client()->timeout(30)->get('/v1/bulk_shipping_labels/' . rawurlencode($labelId)));
+    }
+
+    public function getOrder(string $orderId): array
+    {
+        return $this->responseData($this->client()->timeout(30)->get('/v1/orders/' . rawurlencode($orderId)));
+    }
+
+    private function responseData(Response $response): array
+    {
+        $data = $response->throw()->json();
+        if (! is_array($data)) {
+            throw new RuntimeException('Biteship returned an invalid JSON response.');
+        }
+
+        return $data;
     }
 
     public function trackOrder(string $waybillId, string $courierCode): array

@@ -2,6 +2,7 @@
 
 return [
     'order_status' => [
+        'unpaid' => 'unpaid',
         'pending' => 'pending',
         'processing' => 'processing',
         'completed' => 'completed',

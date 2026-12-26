@@ -23,6 +23,7 @@ class FittingController extends Controller
             'order.store',
             'product.customer'
         ])
+        ->whereHas('order', fn ($query) => $query->where('crew_fulfillment', false))
         ->where(function ($query) {
             $query->whereIn('product_type', [OrderItem::PRODUCT_TYPE_SC, OrderItem::PRODUCT_TYPE_SCO, OrderItem::PRODUCT_TYPE_SCLJ]);
         })

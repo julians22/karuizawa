@@ -28,6 +28,7 @@ class OrderTable extends DataTableComponent
             SelectFilter::make('Status')
                 ->options([
                     '' => 'All',
+                    'unpaid' => 'Unpaid',
                     'pending' => 'Pending',
                     'processing' => 'Processing',
                     'completed' => 'Completed',
@@ -90,6 +91,7 @@ class OrderTable extends DataTableComponent
                 ->sortable()
                 ->label(function ($row) {
                     return match ($row->status) {
+                        'unpaid' => '<span class="bg-secondary badge">Unpaid</span>',
                         'pending' => '<span class="bg-warning badge">Pending</span>',
                         'processing' => '<span class="bg-info badge">Processing</span>',
                         'completed' => '<span class="bg-success badge">Completed</span>',

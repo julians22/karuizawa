@@ -4,8 +4,16 @@ namespace App\Http\Controllers\Backend\OnlineSales;
 
 use App\Http\Controllers\Controller;
 use App\Jobs\CreateBiteshipShipmentJob;
+use App\Models\CrewShipmentBatchItem;
 use App\Models\Order;
+use App\Models\OrderShipment;
 use App\Services\Shipping\BiteshipService;
+use Illuminate\Http\Request;
+use Illuminate\Http\Client\HttpClientException;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
+use RuntimeException;
 
 class OrderController extends Controller
 {
@@ -17,12 +25,81 @@ class OrderController extends Controller
     public function show(Order $order)
     {
         $order->load('orderItems.product', 'customer', 'store', 'shipment.histories', 'shipment.customerAddress');
+        $needsReconciliation = $order->crew_fulfillment
+            && $order->crewShipmentItems()->where('status', 'unknown')->exists();
 
-        return view('backend.online-sales.order.show', compact('order'));
+        return view('backend.online-sales.order.show', compact('order', 'needsReconciliation'));
+    }
+
+    public function reconcileShipment(Request $request, Order $order, BiteshipService $biteship)
+    {
+        $data = $request->validate([
+            'resolution' => ['required', 'in:not_created,created'],
+            'confirmation' => ['accepted'],
+            'biteship_order_id' => ['required_if:resolution,created', 'nullable', 'string', 'max:255'],
+        ]);
+        if (! $order->crew_fulfillment || ! $order->isOnline()) {
+            return back()->withFlashDanger(__('This order does not use crew fulfillment.'));
+        }
+
+        $external = null;
+        if ($data['resolution'] === 'created') {
+            try {
+                $external = $biteship->getOrder($data['biteship_order_id']);
+            } catch (HttpClientException|RuntimeException $e) {
+                Log::error('Biteship shipment reconciliation lookup failed.', ['order_id' => $order->id, 'error_type' => $e::class]);
+
+                return back()->withFlashDanger(__('Could not verify the Biteship order.'));
+            }
+            if (($external['id'] ?? null) !== $data['biteship_order_id']
+                || ($external['reference_id'] ?? null) !== $order->order_number) {
+                return back()->withFlashDanger(__('Biteship order ID or reference does not match.'));
+            }
+        }
+
+        DB::transaction(function () use ($order, $data, $external, $request) {
+            $locked = Order::without('payments')->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $item = CrewShipmentBatchItem::where('order_id', $locked->id)->where('status', 'unknown')
+                ->latest('id')->lockForUpdate()->first();
+            $shipment = $locked->shipment()->lockForUpdate()->first();
+            if (! $item || ! $shipment || $shipment->biteship_order_id) {
+                throw ValidationException::withMessages(['resolution' => 'The shipment is no longer awaiting reconciliation.']);
+            }
+            if ($data['resolution'] === 'not_created') {
+                $item->update(['status' => 'failed', 'error' => 'Administrator verified that no shipment was created.']);
+            } else {
+                $shipment->update([
+                    'biteship_order_id' => $external['id'],
+                    'biteship_tracking_id' => $external['courier']['tracking_id'] ?? null,
+                    'waybill_id' => $external['courier']['waybill_id'] ?? null,
+                    'status' => $external['status'] ?? OrderShipment::STATUS_CONFIRMED,
+                    'raw_response' => $external,
+                ]);
+                $shipment->histories()->create([
+                    'status' => $shipment->status,
+                    'note' => 'Shipment reconciled by administrator',
+                    'raw_payload' => $external,
+                ]);
+                Order::whereKey($locked->id)->where('status', config('enums.order_status.pending'))
+                    ->update(['status' => config('enums.order_status.processing')]);
+                $item->update(['status' => 'created', 'error' => null]);
+            }
+            Log::notice('Crew shipment reconciled by administrator.', [
+                'order_id' => $locked->id,
+                'admin_id' => $request->user()->id,
+                'resolution' => $data['resolution'],
+            ]);
+        });
+
+        return back()->withFlashSuccess(__('Shipment reconciliation saved.'));
     }
 
     public function retryShipment(Order $order)
     {
+        if ($order->crew_fulfillment) {
+            return back()->withFlashDanger(__('Crew must allocate this order from the crew page.'));
+        }
+
         $order->load('shipment');
 
         if (!$order->shipment) {

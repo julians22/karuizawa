@@ -18,8 +18,7 @@ use Illuminate\Support\Facades\Log;
 class CheckoutController extends Controller
 {
     /**
-     * Create a new online order: persists customer, shipping address, order items
-     * and the selected courier, then queues the Biteship shipment creation.
+     * Create an online order with its shipping address, items and selected courier.
      */
     public function store(CheckoutRequest $request)
     {
@@ -32,6 +31,7 @@ class CheckoutController extends Controller
             $address = $this->resolveAddress($request, $customer);
 
             $storeId = $request->input('store_id') ?? config('dummy.online_store');
+            $crewFulfillment = config('services.online_sales.crew_fulfillment');
 
             $order = Order::create([
                 'customer_id' => $customer->id,
@@ -41,8 +41,9 @@ class CheckoutController extends Controller
                 'discount_details' => null,
                 'payment' => null,
                 'bank' => null,
-                'status' => config('enums.order_status.pending'),
+                'status' => $crewFulfillment ? config('enums.order_status.unpaid') : config('enums.order_status.pending'),
                 'source' => config('enums.order_source.online'),
+                'crew_fulfillment' => $crewFulfillment,
                 'order_date' => now(),
                 'midtrans_order_id' => $request->input('midtrans_order_id'),
             ]);
@@ -120,9 +121,8 @@ class CheckoutController extends Controller
             ], 422);
         }
 
-        // The Biteship shipment is intentionally NOT created here: it is queued by the
-        // payment confirmation endpoint once the Midtrans payment has settled, so unpaid
-        // orders never reach the courier.
+        // Legacy shipments are queued after payment; crew-fulfillment shipments are
+        // created only after a crew member allocates the paid order.
 
         $order->load('orderItems.product', 'customer', 'shipment');
 

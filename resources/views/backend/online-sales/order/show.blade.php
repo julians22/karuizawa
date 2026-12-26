@@ -13,6 +13,28 @@
     </x-slot>
 
     <x-slot name="body">
+        @if ($needsReconciliation)
+            <div class="alert alert-warning">
+                <strong>@lang('Shipment outcome unknown.')</strong>
+                @lang('Before marking an order as not created, stop its worker and verify with Biteship that no shipment exists for this reference. An incorrect confirmation can create a duplicate shipment.')
+                <form method="POST" action="{{ route('admin.online-sales.order.reconcile-shipment', $order) }}">
+                    @csrf
+                    <div class="my-2">
+                        <label for="resolution">@lang('Resolution')</label>
+                        <select name="resolution" id="resolution" class="form-control" required>
+                            <option value="not_created">@lang('Verified: shipment was not created')</option>
+                            <option value="created">@lang('Shipment exists in Biteship')</option>
+                        </select>
+                    </div>
+                    <div class="my-2">
+                        <label for="biteship_order_id">@lang('Biteship order ID, if created')</label>
+                        <input type="text" name="biteship_order_id" id="biteship_order_id" class="form-control">
+                    </div>
+                    <label><input type="checkbox" name="confirmation" value="1" required> @lang('I verified this resolution with Biteship and stopped any in-flight worker.')</label>
+                    <button class="btn btn-warning" type="submit">@lang('Save reconciliation')</button>
+                </form>
+            </div>
+        @endif
         <div class="row">
 
             <div class="col-md-4">

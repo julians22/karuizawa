@@ -31,6 +31,7 @@ Route::group(['prefix' => 'online-sales', 'as' => 'online-sales.'], function () 
                 });
 
             Route::post('retry-shipment', [OrderController::class, 'retryShipment'])->name('retry-shipment');
+            Route::post('reconcile-shipment', [OrderController::class, 'reconcileShipment'])->name('reconcile-shipment');
             Route::post('track-shipment', [OrderController::class, 'trackShipment'])->name('track-shipment');
         });
     });

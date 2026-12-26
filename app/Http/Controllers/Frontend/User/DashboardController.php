@@ -25,6 +25,7 @@ class DashboardController
     public function payment($order_uuid)
     {
         $order = Order::where('uuid', $order_uuid)
+            ->where('crew_fulfillment', false)
             ->with('orderItems', 'orderItems.product')
             ->firstOrFail();
 
@@ -82,6 +83,7 @@ class DashboardController
     public function print_bill($id)
     {
         $order = Order::with(['orderItems.product', 'store', 'user', 'payments'])
+        ->where('crew_fulfillment', false)
         ->findOrFail($id);
 
         return view('frontend.print.bill', ['order' => $order]);
