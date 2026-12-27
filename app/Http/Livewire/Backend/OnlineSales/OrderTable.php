@@ -70,6 +70,9 @@ class OrderTable extends DataTableComponent
             Column::make('Order Id', 'order_number')
                 ->searchable()
                 ->sortable(),
+            Column::make('Waybill', 'shipment.waybill_number')
+                ->searchable()
+                ->sortable(),
             Column::make('Customer', 'customer.full_name')
                 ->searchable()
                 ->sortable(),

@@ -5,6 +5,7 @@ namespace Tests\Feature\Api\OnlineSales;
 use App\Domains\Auth\Models\User;
 use App\Jobs\CreateBiteshipShipmentJob;
 use App\Jobs\ProcessCrewShipmentBatch;
+use App\Http\Livewire\Crew\IncomingOnlineOrderTable;
 use App\Http\Controllers\Api\OnlineSales\CheckoutController;
 use App\Http\Requests\OnlineSales\CheckoutRequest;
 use App\Models\Customer;
@@ -16,6 +17,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
+use Livewire\Livewire;
 use Tests\CreatesApplication;
 
 class CrewFulfillmentTest extends TestCase
@@ -250,6 +252,107 @@ class CrewFulfillmentTest extends TestCase
             ->assertJsonFragment(['order_number' => 'ONL-2'])
             ->assertJsonMissing(['order_number' => 'ONL-3'])
             ->assertJsonMissing(['order_number' => 'ONL-4']);
+    }
+
+    public function test_crew_dashboard_table_only_shows_visible_orders(): void
+    {
+        $this->order(1);
+        $this->order(2, ['status' => 'processing', 'pic_id' => 1]);
+        $this->order(3, ['pic_id' => 2]);
+        $this->order(4, ['status' => 'unpaid']);
+        $this->order(5, ['crew_fulfillment' => false]);
+
+        $this->actingAs($this->crew())->get('/crew')->assertOk()->assertSeeLivewire('crew.incoming-online-order-table');
+        Livewire::test(IncomingOnlineOrderTable::class)
+            ->assertSee('ONL-1')->assertSee('ONL-2')->assertSee('Claim')->assertSee('Ready')->assertSee('Not eligible')
+            ->assertDontSee('ONL-3')->assertDontSee('ONL-4')->assertDontSee('ONL-5');
+    }
+
+    public function test_table_actions_enforce_ownership_and_batch_limit(): void
+    {
+        $this->order(1);
+        $this->order(2, ['pic_id' => 2]);
+        $this->actingAs($this->crew());
+
+        Livewire::test(IncomingOnlineOrderTable::class)->call('claim', 1)->assertDispatched('crew-orders-changed');
+        $this->assertSame(1, DB::table('orders')->where('id', 1)->value('pic_id'));
+        Livewire::test(IncomingOnlineOrderTable::class)->call('claim', 2)->assertDispatched('crew-orders-error');
+        Livewire::test(IncomingOnlineOrderTable::class)->set('selected', array_map('strval', range(1, 11)))
+            ->call('allocate')->assertDispatched('crew-orders-error');
+        Livewire::test(IncomingOnlineOrderTable::class)->set('selected', ['1'])
+            ->call('allocate')->assertDispatched('crew-batch-created');
+        Queue::assertPushed(ProcessCrewShipmentBatch::class, 1);
+    }
+
+    public function test_table_search_and_status_filter_respect_crew_visibility(): void
+    {
+        $this->order(1);
+        $this->order(2, ['status' => 'processing', 'pic_id' => 1]);
+        $this->order(3, ['status' => 'processing', 'pic_id' => 2]);
+        $this->actingAs($this->crew());
+
+        Livewire::test(IncomingOnlineOrderTable::class)
+            ->set('search', 'ONL-1')->assertSee('ONL-1')->assertDontSee('ONL-2');
+        Livewire::test(IncomingOnlineOrderTable::class)
+            ->call('setFilter', 'order_status', 'processing')
+            ->assertSee('ONL-2')->assertDontSee('ONL-1')->assertDontSee('ONL-3');
+    }
+
+    public function test_table_rechecks_role_between_livewire_requests(): void
+    {
+        $this->actingAs($this->crew());
+        $table = Livewire::test(IncomingOnlineOrderTable::class);
+        DB::table('users')->where('id', 1)->update(['type' => 'user']);
+        $table->call('allocate')->assertForbidden();
+    }
+
+    public function test_table_paginates_visible_orders(): void
+    {
+        foreach (range(101, 111) as $id) {
+            $this->order($id);
+            DB::table('orders')->where('id', $id)->update(['created_at' => sprintf('2026-01-%02d 00:00:00', $id - 100)]);
+        }
+        $this->actingAs($this->crew());
+
+        Livewire::test(IncomingOnlineOrderTable::class)
+            ->assertSee('ONL-111')->assertDontSee('ONL-101')
+            ->call('nextPage')->assertSee('ONL-101')->assertDontSee('ONL-111');
+    }
+
+    public function test_table_eager_loads_order_details_without_per_order_queries(): void
+    {
+        DB::table('products')->insert(['id' => 1, 'sku' => 'SKU1', 'product_name' => 'Test product', 'price' => 100]);
+        $addOrder = function (int $id) {
+            $this->order($id, ['pic_id' => 1]);
+            DB::table('order_items')->insert([
+                'order_id' => $id, 'product_type' => \App\Models\Product::class,
+                'product_id' => 1, 'quantity' => 1, 'price' => 100,
+            ]);
+        };
+        $addOrder(1);
+        $this->actingAs($this->crew());
+        Livewire::test(IncomingOnlineOrderTable::class);
+        DB::enableQueryLog();
+        Livewire::test(IncomingOnlineOrderTable::class)->assertSee('Test product');
+        $single = count(DB::getQueryLog());
+        foreach (range(2, 8) as $id) {
+            $addOrder($id);
+        }
+        DB::flushQueryLog();
+        Livewire::test(IncomingOnlineOrderTable::class)->assertSee('Test product');
+        $this->assertSame($single, count(DB::getQueryLog()));
+    }
+
+    public function test_dashboard_and_table_reject_inactive_and_non_crew_users(): void
+    {
+        $this->actingAs($this->crew(3))->get('/crew')->assertRedirect();
+        $this->actingAs($this->crew(3));
+        Livewire::test(IncomingOnlineOrderTable::class)->assertForbidden();
+
+        $user = $this->crew();
+        $this->actingAs($user);
+        DB::table('users')->where('id', 1)->update(['active' => false]);
+        Livewire::test(IncomingOnlineOrderTable::class)->assertForbidden();
     }
 
     public function test_non_crew_cannot_access_orders_and_selection_is_limited(): void

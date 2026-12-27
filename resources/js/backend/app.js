@@ -16,3 +16,19 @@ window.Quill = Quill;
 
 require('./livewire-plugins');
 require('../plugins');
+
+const crewBatches = document.getElementById('crew-batches');
+if (crewBatches) {
+    Promise.all([
+        import('vue'),
+        import('../frontend/components/user/booking/includes/IncomingOnlineOrders.vue')
+    ]).then(([{ createApp }, { default: component }]) => {
+        createApp(component, {
+            baseUrl: crewBatches.dataset.baseUrl,
+            csrf: crewBatches.dataset.csrf
+        }).mount(crewBatches);
+    }).catch((error) => {
+        console.error('Unable to load batch controls.', error);
+        crewBatches.textContent = 'Unable to load batch controls. Reload the page.';
+    });
+}

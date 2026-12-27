@@ -7,13 +7,13 @@ use App\Http\Controllers\Controller;
 use App\Jobs\ProcessCrewShipmentBatch;
 use App\Models\CrewShipmentBatch;
 use App\Models\Order;
+use App\Services\Crew\IncomingOnlineOrders;
 use App\Services\Shipping\BiteshipService;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Http\Client\HttpClientException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Validation\ValidationException;
 use JsonException;
 use RuntimeException;
 
@@ -31,22 +31,13 @@ class IncomingOnlineOrderController extends Controller
 
     private function visibleOrders(User $user): Builder
     {
-        return Order::query()->without('payments')->where('crew_fulfillment', true)
-            ->where(function ($query) use ($user) {
-                $query->whereNull('pic_id')->orWhere('pic_id', $user->id);
-            });
+        return Order::query()->without('payments')->visibleToCrew($user);
     }
 
     public function index(Request $request)
     {
         $user = $request->user();
-        $orders = $this->visibleOrders($user)->online()
-            ->where(function ($query) use ($user) {
-                $query->where('status', config('enums.order_status.pending'))
-                    ->orWhere(function ($query) use ($user) {
-                        $query->where('status', config('enums.order_status.processing'))->where('pic_id', $user->id);
-                    });
-            })
+        $orders = Order::query()->without('payments')->crewIncoming($user)
             ->with(['customer:id,full_name', 'pic' => fn ($query) => $query->without(['roles', 'permissions', 'store', 'personalData'])->select('id', 'name'), 'shipment', 'orderItems.product'])
             ->withExists(['crewShipmentItems as allocation_blocked' => fn ($query) => $query->whereIn('status', ['queued', 'sending', 'unknown', 'created'])])
             ->withExists(['payments as confirmed_payment' => fn ($query) => $query->where('payment', 'like', 'midtrans-%')])
@@ -79,76 +70,22 @@ class IncomingOnlineOrderController extends Controller
         return response()->json(['count' => $this->visibleOrders($request->user())->pendingOnline()->count()]);
     }
 
-    public function claim(Request $request, Order $order)
+    public function claim(Request $request, Order $order, IncomingOnlineOrders $incoming)
     {
-        DB::transaction(function () use ($request, $order) {
-            $user = $this->lockCrew($request);
-            $locked = Order::without('payments')->whereKey($order->id)->lockForUpdate()->firstOrFail();
-            $this->assertEligible($locked, $user);
-            $locked->pic_id = $user->id;
-            $locked->save();
-        });
+        $incoming->claim($request->user(), $order->id);
 
         return response()->json(['message' => 'Order claimed.']);
     }
 
-    public function createBatch(Request $request)
+    public function createBatch(Request $request, IncomingOnlineOrders $incoming)
     {
         $data = $request->validate([
             'order_ids' => ['required', 'array', 'min:1', 'max:10'],
             'order_ids.*' => ['required', 'integer', 'distinct'],
         ]);
-        $ids = $data['order_ids'];
-        sort($ids);
-
-        $batch = DB::transaction(function () use ($ids, $request) {
-            $user = $this->lockCrew($request);
-            $orders = Order::without('payments')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get();
-            if ($orders->count() !== count($ids)) {
-                throw ValidationException::withMessages(['order_ids' => 'One or more orders no longer exist.']);
-            }
-
-            foreach ($orders as $order) {
-                $this->assertEligible($order, $user);
-                if (! $order->shipment || $order->shipment->biteship_order_id ||
-                    $order->crewShipmentItems()->whereIn('status', ['queued', 'sending', 'unknown', 'created'])->exists()) {
-                    throw ValidationException::withMessages(['order_ids' => 'An order is already allocated or has an unresolved shipment.']);
-                }
-            }
-
-            $batch = CrewShipmentBatch::create(['user_id' => $user->id, 'status' => 'queued']);
-            foreach ($orders as $order) {
-                $order->pic_id = $user->id;
-                $order->save();
-                $batch->items()->create(['order_id' => $order->id, 'status' => 'queued']);
-            }
-
-            return $batch;
-        });
-
-        ProcessCrewShipmentBatch::dispatch($batch->id);
+        $batch = $incoming->createBatch($request->user(), $data['order_ids']);
 
         return response()->json(['id' => $batch->id], 202);
-    }
-
-    private function lockCrew(Request $request): User
-    {
-        $user = User::without(['roles', 'permissions', 'store', 'personalData'])
-            ->whereKey($request->user()->id)->lockForUpdate()->first();
-        abort_unless($user && $user->active && $user->isType(User::TYPE_CREW), 403);
-
-        return $user;
-    }
-
-    private function assertEligible(Order $order, User $user): void
-    {
-        if (! $order->crew_fulfillment || ! $order->isOnline()
-            || $order->status !== config('enums.order_status.pending')
-            || $order->payment !== 'midtrans'
-            || ! $order->payments()->where('payment', 'like', 'midtrans-%')->exists()
-            || ($order->pic_id !== null && $order->pic_id !== $user->id)) {
-            throw ValidationException::withMessages(['order_ids' => 'An order is not available for this crew member.']);
-        }
     }
 
     public function batches(Request $request)

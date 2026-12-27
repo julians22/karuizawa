@@ -3,12 +3,20 @@
 namespace App\Http\Controllers\Crew;
 
 use App\Http\Controllers\Controller;
+use App\Domains\Auth\Models\User;
 use App\Models\Category;
 use App\Models\OrderItem;
 use Illuminate\Http\Request;
 
 class DashboardController extends Controller
 {
+    public function incoming(Request $request)
+    {
+        abort_unless($request->user() && $request->user()->active && $request->user()->isType(User::TYPE_CREW), 403);
+
+        return view('crew.incoming-online.index');
+    }
+
     function index() {
         return view('frontend.user.dashboard');
     }

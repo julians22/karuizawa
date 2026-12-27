@@ -10,6 +10,7 @@
         api_booking_url: String,
         api_incoming_url: String,
         crew_online_url: String,
+        crew_dashboard_url: String,
         api_fitting_url: String,
         api_set_handling: String,
         api_set_status: String
@@ -20,7 +21,6 @@
     const IncomingOrder = defineAsyncComponent(() => import('./includes/IncomingOrder.vue'));
     const FittingHistory = defineAsyncComponent(() => import('./includes/FittingHistory.vue'));
     const PrintPerDay = defineAsyncComponent(() => import('./includes/PrintPerDay.vue'));
-    const IncomingOnlineOrders = defineAsyncComponent(() => import('./includes/IncomingOnlineOrders.vue'));
 
     const FilterDialog = defineAsyncComponent(() => import('./utils/FilterDialog.vue'));
 
@@ -137,7 +137,7 @@
     <Layout :route_edit_profile="route_edit_profile" :route_my_target="route_my_target" :route_logout="route_logout" :user="user" :csrf="csrf" >
         <div class="flex justify-between items-center bg-primary-50 p-6 xl:px-14 lg:py-7">
             <div class="font-bold text-white text-lg lg:text-xl uppercase tracking-widest">CUSTOMER BOOKING</div>
-            <div v-if="currentPage !== 'incoming-online'" class="w-2/5">
+            <div class="w-2/5">
                 <label for="default-search" class="sr-only mb-2 font-medium text-gray-900 dark:text-white text-sm">Search</label>
                 <div class="relative">
                     <input
@@ -159,10 +159,10 @@
                     <button :class="{ active: currentPage === 'order-history' }" @click="currentPage = 'order-history'">ORDER HISTORY</button>
                     <button :class="{ active: currentPage === 'fitting-history'}" @click="currentPage = 'fitting-history'">FITTING HISTORY</button>
                     <button :class="{ active: currentPage === 'print-per-day'}" @click="currentPage = 'print-per-day'">PRINT PER DAY</button>
-                    <button v-if="user?.type === 'crew'" :class="{ active: currentPage === 'incoming-online' }" @click="currentPage = 'incoming-online'">
+                    <a v-if="user?.type === 'crew'" :href="crew_dashboard_url">
                         INCOMING ONLINE ORDERS
                         <span class="bg-white px-2 py-1 rounded-full text-primary-50 text-xs" :aria-label="pendingOnlineCount === null ? 'Pending count unavailable' : `${pendingOnlineCount} pending orders`">{{ pendingOnlineCount ?? '!' }}</span>
-                    </button>
+                    </a>
                 </div>
                 <div class="flex items-center gap-5">
 
@@ -177,7 +177,7 @@
                         </ul>
                     </div>
 
-                    <div v-if="currentPage !== 'incoming-online'" @click="onClikFilter()">
+                    <div @click="onClikFilter()">
                         <span>
                             <i class="fill-white text-white fa fa-filter" aria-hidden="true"></i>
                         </span>
@@ -208,10 +208,6 @@
 
         <template v-if="currentPage === 'print-per-day'">
             <PrintPerDay />
-        </template>
-
-        <template v-if="currentPage === 'incoming-online' && user?.type === 'crew'">
-            <IncomingOnlineOrders :base-url="crew_online_url" :csrf="csrf" @changed="refreshOnlineCount" />
         </template>
 
     </Layout>

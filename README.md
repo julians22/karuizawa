@@ -35,6 +35,8 @@ Deploy the migrations and updated web and queue workers before setting `ONLINE_S
 
 New online orders move from `unpaid` to `pending` after payment and to `processing` after shipment creation. Crew can claim and allocate up to 10 orders per batch. Biteship receives `delivery_type: now`, so pickup may start before packing is complete. Use an asynchronous queue with a running worker; its retry/visibility timeout must exceed the batch job's 480-second timeout.
 
+Active crew members can open the incoming order dashboard at `/crew`. The table shows unassigned pending orders and their own pending or processing orders. Select only orders marked Ready for bulk allocation.
+
 Bulk shipping labels require a Biteship Grow plan or higher and live orders. Set `BITESHIP_LABEL_HOSTS` to the verified comma-separated hostnames or parent domains used by Biteship's label URLs. The default trusts `biteship.com` and its subdomains. The label API is asynchronous; crew can reopen batches and retry failed label generation.
 
 If a shipment outcome is unknown, stop the relevant worker and reconcile the order in the admin online-sales order details before retrying. Do not mark a shipment as absent until Biteship confirms it does not exist. Coordinate the new `unpaid` customer API status with external consumers before enabling the flag.

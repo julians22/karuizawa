@@ -99,6 +99,19 @@ class Order extends Model
         return $query->online()->where('status', config('enums.order_status.pending'));
     }
 
+    public function scopeVisibleToCrew($query, User $user)
+    {
+        return $query->where('orders.crew_fulfillment', true)
+            ->where(fn ($query) => $query->whereNull('orders.pic_id')->orWhere('orders.pic_id', $user->id));
+    }
+
+    public function scopeCrewIncoming($query, User $user)
+    {
+        return $query->visibleToCrew($user)->where('orders.source', 'online')
+            ->where(fn ($query) => $query->where('orders.status', config('enums.order_status.pending'))
+                ->orWhere(fn ($query) => $query->where('orders.status', config('enums.order_status.processing'))->where('orders.pic_id', $user->id)));
+    }
+
     public function isOnline(): bool
     {
         return $this->source === 'online';
