@@ -70,17 +70,17 @@ class OrderTable extends DataTableComponent
             Column::make('Order Id', 'order_number')
                 ->searchable()
                 ->sortable(),
-            Column::make('Waybill', 'shipment.waybill_number')
+                Column::make('Customer', 'customer.full_name')
                 ->searchable()
                 ->sortable(),
-            Column::make('Customer', 'customer.full_name')
-                ->searchable()
-                ->sortable(),
-            Column::make('Phone', 'customer.phone')
+                Column::make('Phone', 'customer.phone')
                 ->searchable(),
-            Column::make('Total price', 'total_price')
+                Column::make('Total price', 'total_price')
                 ->sortable()
                 ->format(fn ($value) => price_format($value)),
+            Column::make('Waybill', 'shipment.waybill_id')
+                ->searchable()
+                ->sortable(),
             Column::make('Courier', 'shipment.courier_company')
                 ->format(fn ($value, $row) => $row->shipment
                     ? strtoupper($row->shipment->courier_company) . ' ' . ($row->shipment->courier_service_name ?? '')
