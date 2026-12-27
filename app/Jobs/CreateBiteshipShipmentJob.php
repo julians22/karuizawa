@@ -35,21 +35,23 @@ class CreateBiteshipShipmentJob implements ShouldQueue
 
         $order = $shipment->order;
 
-        $crewFulfillment = $order->crew_fulfillment;
-        if ($crewFulfillment) {
-            if (! $this->allocationToken || $shipment->crew_allocation_status !== OrderShipment::ALLOCATION_SENDING
-                || $shipment->crew_allocation_token !== $this->allocationToken) {
-                return;
-            }
-            $actor = User::without(['roles', 'permissions', 'store', 'personalData'])->find($order->pic_id);
-            if (! $actor || ! $actor->active || ! $actor->isType(User::TYPE_CREW)
-                || $order->pic_id !== $actor->id || ! $order->isOnline()
-                || $order->status !== config('enums.order_status.pending') || $order->payment !== 'midtrans'
-                || ! $order->payments()->where('payment', 'like', 'midtrans-%')->exists()) {
-                $this->updateAllocation(OrderShipment::ALLOCATION_FAILED, 'Order is no longer eligible for shipment.');
+        if (! $this->allocationToken || $shipment->crew_allocation_status !== OrderShipment::ALLOCATION_SENDING
+            || $shipment->crew_allocation_token !== $this->allocationToken) {
+            return;
+        }
+        $actor = User::without(['roles', 'permissions', 'store', 'personalData'])->find($order->pic_id);
+        $crew = $actor && $actor->isType(User::TYPE_CREW);
+        if (! $actor || ! $actor->active || (! $crew && ! $actor->isType(User::TYPE_ADMIN))
+            || ($crew && ! $order->crew_fulfillment)
+            || $order->pic_id !== $actor->id || ! $order->isOnline()
+            || ! in_array($order->status, $crew
+                ? [config('enums.order_status.pending')]
+                : [config('enums.order_status.pending'), config('enums.order_status.processing')], true)
+            || in_array($shipment->status, [OrderShipment::STATUS_CANCELLED, 'canceled'], true) || $order->payment !== 'midtrans'
+            || ! $order->payments()->where('payment', 'like', 'midtrans-%')->exists()) {
+            $this->updateAllocation(OrderShipment::ALLOCATION_FAILED, 'Order is no longer eligible for shipment.');
 
-                return;
-            }
+            return;
         }
 
         $items = $order->orderItems->map(function ($item) {
@@ -89,22 +91,20 @@ class CreateBiteshipShipmentJob implements ShouldQueue
             'items' => $items,
         ];
 
-        if ($crewFulfillment) {
-            $reserved = DB::transaction(function () use ($shipment, $payload) {
-                $current = OrderShipment::whereKey($shipment->id)
-                    ->where('crew_allocation_status', OrderShipment::ALLOCATION_SENDING)
-                    ->where('crew_allocation_token', $this->allocationToken)
-                    ->lockForUpdate()->first();
-                if (! $current) {
-                    return false;
-                }
-                $current->update(['raw_request' => $payload]);
-
-                return true;
-            });
-            if (! $reserved) {
-                return;
+        $reserved = DB::transaction(function () use ($shipment, $payload) {
+            $current = OrderShipment::whereKey($shipment->id)
+                ->where('crew_allocation_status', OrderShipment::ALLOCATION_SENDING)
+                ->where('crew_allocation_token', $this->allocationToken)
+                ->lockForUpdate()->first();
+            if (! $current) {
+                return false;
             }
+            $current->update(['raw_request' => $payload]);
+
+            return true;
+        });
+        if (! $reserved) {
+            return;
         }
 
         try {
@@ -112,17 +112,14 @@ class CreateBiteshipShipmentJob implements ShouldQueue
         } catch (HttpClientException $th) {
             // Network/API errors must not crash the job - persist the failure so it's visible in the shipment record.
             Log::error('Biteship createOrder threw an exception for order ' . $order->order_number . ': ' . $th->getMessage());
-            if ($crewFulfillment) {
-                $this->updateAllocation(OrderShipment::ALLOCATION_UNKNOWN, 'Shipment outcome is unknown. Contact an administrator to reconcile with Biteship.');
+            $this->updateAllocation(OrderShipment::ALLOCATION_UNKNOWN, 'Shipment outcome is unknown. Contact an administrator to reconcile with Biteship.');
 
-                return;
-            }
-            $result = ['success' => false, 'request' => $payload, 'response' => ['error' => $th->getMessage()]];
+            return;
         }
 
         $response = $result['response'] ?? [];
 
-        if ($crewFulfillment && (! ($result['success'] ?? false) || empty($response['id']))) {
+        if (! ($result['success'] ?? false) || empty($response['id'])) {
             $status = $result['status'] ?? null;
             $rejected = in_array($status, [400, 422], true);
             $this->updateAllocation(
@@ -141,52 +138,43 @@ class CreateBiteshipShipmentJob implements ShouldQueue
             'raw_response' => $response,
         ];
 
-        if ($result['success'] ?? false) {
-            $updateData['biteship_order_id'] = $response['id'] ?? null;
-            $updateData['biteship_tracking_id'] = $response['courier']['tracking_id'] ?? null;
-            $updateData['waybill_id'] = $response['courier']['waybill_id'] ?? null;
-            $updateData['status'] = $response['status'] ?? OrderShipment::STATUS_CONFIRMED;
-        } else {
-            $updateData['status'] = OrderShipment::STATUS_COURIER_NOT_FOUND;
-            Log::error('Failed to create Biteship shipment for order ' . $order->order_number, $response);
-        }
+        $updateData['biteship_order_id'] = $response['id'];
+        $updateData['biteship_tracking_id'] = $response['courier']['tracking_id'] ?? null;
+        $updateData['waybill_id'] = $response['courier']['waybill_id'] ?? null;
+        $updateData['status'] = $response['status'] ?? OrderShipment::STATUS_CONFIRMED;
 
-        DB::transaction(function () use ($shipment, $updateData, $result, $response, $crewFulfillment, $order): void {
-            if ($crewFulfillment) {
-                Order::without('payments')->whereKey($order->id)->lockForUpdate()->firstOrFail();
-                $shipment = OrderShipment::whereKey($shipment->id)->lockForUpdate()->firstOrFail();
-                if ($shipment->crew_allocation_status !== OrderShipment::ALLOCATION_SENDING
-                    || $shipment->crew_allocation_token !== $this->allocationToken) {
-                    $error = 'A late Biteship response requires administrator reconciliation.';
-                    $changes = ['crew_allocation_error' => $error];
-                    if (! $shipment->biteship_order_id) {
-                        $changes['crew_allocation_status'] = OrderShipment::ALLOCATION_UNKNOWN;
-                        $changes['crew_allocation_token'] = null;
-                    }
-                    $shipment->update($changes);
-                    Log::critical('Stale crew shipment response requires reconciliation.', [
-                        'order_id' => $order->id,
-                        'biteship_order_id' => $response['id'] ?? null,
-                    ]);
-                    return;
+        DB::transaction(function () use ($shipment, $updateData, $response, $order): void {
+            Order::without('payments')->whereKey($order->id)->lockForUpdate()->firstOrFail();
+            $shipment = OrderShipment::whereKey($shipment->id)->lockForUpdate()->firstOrFail();
+            if ($shipment->crew_allocation_status !== OrderShipment::ALLOCATION_SENDING
+                || $shipment->crew_allocation_token !== $this->allocationToken) {
+                $error = 'A late Biteship response requires administrator reconciliation.';
+                $changes = ['crew_allocation_error' => $error];
+                if (! $shipment->biteship_order_id) {
+                    $changes['crew_allocation_status'] = OrderShipment::ALLOCATION_UNKNOWN;
+                    $changes['crew_allocation_token'] = null;
                 }
-                $updateData['crew_allocation_status'] = OrderShipment::ALLOCATION_CREATED;
-                $updateData['crew_allocation_error'] = null;
-                $updateData['crew_allocation_token'] = null;
+                $shipment->update($changes);
+                Log::critical('Stale shipment response requires reconciliation.', [
+                    'order_id' => $order->id,
+                    'biteship_order_id' => $response['id'] ?? null,
+                ]);
+                return;
             }
+            $updateData['crew_allocation_status'] = OrderShipment::ALLOCATION_CREATED;
+            $updateData['crew_allocation_error'] = null;
+            $updateData['crew_allocation_token'] = null;
             $shipment->update($updateData);
 
             $shipment->histories()->create([
                 'status' => $updateData['status'],
-                'note' => $result['success'] ?? false ? 'Shipment created on Biteship' : 'Failed to create shipment on Biteship',
+                'note' => 'Shipment created on Biteship',
                 'raw_payload' => $response,
             ]);
 
-            if ($crewFulfillment) {
-                Order::whereKey($order->id)
-                    ->where('status', config('enums.order_status.pending'))
-                    ->update(['status' => config('enums.order_status.processing')]);
-            }
+            Order::whereKey($order->id)
+                ->where('status', config('enums.order_status.pending'))
+                ->update(['status' => config('enums.order_status.processing')]);
         });
     }
 

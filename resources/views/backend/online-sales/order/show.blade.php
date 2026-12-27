@@ -35,6 +35,21 @@
                 </form>
             </div>
         @endif
+        @if (! $needsReconciliation && $order->shipment?->crew_allocation_error)
+            <div class="alert alert-danger">{{ $order->shipment->crew_allocation_error }}</div>
+        @endif
+        @if ($order->shipment?->status === \App\Models\OrderShipment::STATUS_COURIER_NOT_FOUND && $order->shipment->biteship_order_id)
+            <div class="alert alert-warning" id="reprocess-shipment">
+                <strong>@lang('Reprocess shipment')</strong>
+                <p>@lang('Check the existing order in Biteship. Confirm it has no active courier or pickup before creating another shipment.')</p>
+                <form method="POST" action="{{ route('admin.online-sales.order.retry-shipment', $order) }}">
+                    @csrf
+                    <input type="hidden" name="reprocess" value="1">
+                    <label><input type="checkbox" name="confirmation" value="1" required> @lang('I verified the previous shipment has no active courier or pickup.')</label>
+                    <button class="btn btn-warning" type="submit">@lang('Verify and reprocess')</button>
+                </form>
+            </div>
+        @endif
         <div class="row">
 
             <div class="col-md-4">

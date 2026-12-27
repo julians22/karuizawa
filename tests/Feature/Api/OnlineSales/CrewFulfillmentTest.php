@@ -4,6 +4,7 @@ namespace Tests\Feature\Api\OnlineSales;
 
 use App\Domains\Auth\Models\User;
 use App\Jobs\CreateBiteshipShipmentJob;
+use App\Http\Livewire\Backend\OnlineSales\OrderTable;
 use App\Http\Livewire\Crew\IncomingOnlineOrderTable;
 use App\Http\Controllers\Api\OnlineSales\CheckoutController;
 use App\Http\Requests\OnlineSales\CheckoutRequest;
@@ -199,7 +200,7 @@ class CrewFulfillmentTest extends TestCase
         $this->assertDatabaseHas('orders', ['status' => 'pending', 'crew_fulfillment' => false]);
     }
 
-    public function test_new_payment_transitions_without_dispatch_and_legacy_payment_still_dispatches(): void
+    public function test_payment_transitions_new_and_legacy_orders_without_dispatch(): void
     {
         $this->order(1, ['status' => 'unpaid']);
         $this->order(2, ['status' => 'pending', 'crew_fulfillment' => false]);
@@ -218,7 +219,7 @@ class CrewFulfillmentTest extends TestCase
 
         $payment(2, 'settlement')->assertOk();
         $this->assertSame('processing', DB::table('orders')->where('id', 2)->value('status'));
-        Queue::assertPushed(CreateBiteshipShipmentJob::class, 1);
+        Queue::assertNothingPushed();
     }
 
     public function test_count_and_selection_are_limited_to_visible_new_paid_online_orders(): void
@@ -427,8 +428,10 @@ class CrewFulfillmentTest extends TestCase
     public function test_unapproved_new_shipment_job_does_not_call_biteship(): void
     {
         $this->order(1);
+        $this->order(2, ['crew_fulfillment' => false, 'status' => 'processing']);
         Http::fake();
         (new CreateBiteshipShipmentJob(1))->handle(app(BiteshipService::class));
+        (new CreateBiteshipShipmentJob(2))->handle(app(BiteshipService::class));
         Http::assertNothingSent();
     }
 
@@ -585,6 +588,233 @@ class CrewFulfillmentTest extends TestCase
         $this->assertNull(DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_token'));
         Http::fake(['*/v1/orders' => Http::response(['id' => 'ship-1', 'status' => 'confirmed'])]);
         $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')->assertOk();
+    }
+
+    public function test_admin_processes_paid_legacy_order_and_takes_over_crew_pic(): void
+    {
+        $this->order(1, ['crew_fulfillment' => false, 'status' => 'processing', 'pic_id' => 1]);
+        DB::table('payments')->insert([
+            'order_id' => 1, 'user_id' => 3, 'amount' => 100, 'is_downpayment' => false,
+            'payment' => 'midtrans-snap', 'trans_number' => 'legacy-paid',
+        ]);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        Http::fake(function () {
+            $this->assertSame('sending', DB::table('order_shipments')->where('id', 1)->value('crew_allocation_status'));
+            try {
+                app(\App\Services\Crew\IncomingOnlineOrders::class)->process($this->crew(2), 1, app(BiteshipService::class));
+                $this->fail('A competing request must not allocate the shipment.');
+            } catch (\Illuminate\Validation\ValidationException $exception) {
+                $this->assertNotEmpty($exception->errors());
+            }
+
+            return Http::response(['id' => 'admin-ship', 'status' => 'confirmed', 'courier' => ['waybill_id' => 'WB-1']]);
+        });
+
+        $this->actingAs($this->crew(4))->post('/admin/online-sales/order/1/retry-shipment')
+            ->assertRedirect()->assertSessionHas('flash_success');
+        $this->assertDatabaseHas('orders', ['id' => 1, 'pic_id' => 4, 'status' => 'processing']);
+        $this->assertDatabaseHas('order_shipments', ['id' => 1, 'biteship_order_id' => 'admin-ship', 'waybill_id' => 'WB-1']);
+        Http::assertSentCount(1);
+        Queue::assertNothingPushed();
+    }
+
+    public function test_admin_can_take_over_a_crew_order_but_crew_cannot_take_it_back(): void
+    {
+        $this->order(1, ['pic_id' => 1]);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        Http::fake(function () {
+            try {
+                app(\App\Services\Crew\IncomingOnlineOrders::class)->process($this->crew(4), 1, app(BiteshipService::class));
+                $this->fail('A competing admin must not allocate the reserved shipment.');
+            } catch (\Illuminate\Validation\ValidationException $exception) {
+                $this->assertNotEmpty($exception->errors());
+            }
+
+            return Http::response(['id' => 'admin-ship', 'status' => 'confirmed']);
+        });
+        $this->actingAs($this->crew(4))->post('/admin/online-sales/order/1/retry-shipment')
+            ->assertSessionHas('flash_success');
+        $this->assertDatabaseHas('orders', ['id' => 1, 'pic_id' => 4]);
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')->assertUnprocessable();
+        Http::assertSentCount(1);
+    }
+
+    public function test_admin_reprocess_verifies_and_preserves_old_biteship_id(): void
+    {
+        $this->order(1, ['status' => 'processing', 'pic_id' => 1]);
+        DB::table('payments')->insert([
+            'order_id' => 1, 'user_id' => 3, 'amount' => 100, 'is_downpayment' => false,
+            'payment' => 'midtrans-snap', 'trans_number' => 'paid',
+        ]);
+        DB::table('order_shipments')->where('id', 1)->update([
+            'status' => 'courier_not_found', 'biteship_order_id' => 'old-ship',
+            'waybill_id' => 'old-waybill', 'crew_allocation_status' => 'created',
+        ]);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        Http::fake([
+            '*/v1/orders/old-ship' => Http::response(['id' => 'old-ship', 'reference_id' => 'ONL-1', 'status' => 'courier_not_found']),
+            '*/v1/orders' => Http::response(['id' => 'new-ship', 'status' => 'confirmed']),
+        ]);
+        $this->actingAs($this->crew(4))->post('/admin/online-sales/order/1/retry-shipment', [
+            'reprocess' => 1,
+        ])->assertSessionHas('flash_danger');
+        Http::assertNothingSent();
+        $this->post('/admin/online-sales/order/1/retry-shipment', [
+            'reprocess' => 1, 'confirmation' => 1,
+        ])->assertSessionHas('flash_success');
+
+        $this->assertDatabaseHas('orders', ['id' => 1, 'pic_id' => 4]);
+        $this->assertDatabaseHas('order_shipments', ['id' => 1, 'biteship_order_id' => 'new-ship']);
+        $old = DB::table('order_shipment_histories')->where('note', 'Previous shipment verified by administrator before reprocessing')->first();
+        $this->assertSame('old-ship', json_decode($old->raw_payload, true)['biteship_order_id']);
+        $this->assertSame('old-waybill', json_decode($old->raw_payload, true)['waybill_id']);
+        config(['biteship.webhook_signature_key' => null, 'biteship.webhook_signature_secret' => null, 'biteship.webhook_token' => 'test-webhook']);
+        $this->withHeader('Authorization', 'test-webhook')->postJson('/api/v1/online-sales/webhooks/biteship', [
+            'event' => 'order.status', 'order_id' => 'old-ship', 'status' => 'cancelled',
+        ])->assertNotFound();
+        $this->assertDatabaseHas('order_shipments', ['id' => 1, 'biteship_order_id' => 'new-ship', 'status' => 'confirmed']);
+    }
+
+    public function test_admin_reprocess_rejects_mismatched_or_active_previous_shipment(): void
+    {
+        $this->order(1);
+        DB::table('order_shipments')->where('id', 1)->update([
+            'status' => 'courier_not_found', 'biteship_order_id' => 'old-ship', 'crew_allocation_status' => 'created',
+        ]);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        Http::fake(['*/v1/orders/old-ship' => Http::sequence()
+            ->push(['id' => 'old-ship', 'reference_id' => 'wrong', 'status' => 'courier_not_found'])
+            ->push(['id' => 'old-ship', 'reference_id' => 'ONL-1', 'status' => 'allocated'])]);
+        $this->actingAs($this->crew(4));
+        foreach (range(1, 2) as $attempt) {
+            $this->post('/admin/online-sales/order/1/retry-shipment', [
+                'reprocess' => 1, 'confirmation' => 1,
+            ])->assertSessionHas('flash_danger');
+        }
+        $this->assertDatabaseHas('order_shipments', ['id' => 1, 'biteship_order_id' => 'old-ship', 'status' => 'courier_not_found']);
+        Http::assertSentCount(2);
+    }
+
+    public function test_reprocessing_timeout_preserves_previous_id_and_blocks_another_attempt(): void
+    {
+        $this->order(1);
+        DB::table('order_shipments')->where('id', 1)->update([
+            'status' => 'courier_not_found', 'biteship_order_id' => 'old-ship', 'crew_allocation_status' => 'created',
+        ]);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        $biteship = $this->mock(BiteshipService::class);
+        $biteship->shouldReceive('getOrder')->once()->andReturn([
+            'id' => 'old-ship', 'reference_id' => 'ONL-1', 'status' => 'courier_not_found',
+        ]);
+        $biteship->shouldReceive('createOrder')->once()->andThrow(new \Illuminate\Http\Client\ConnectionException('timeout'));
+        $this->actingAs($this->crew(4))->post('/admin/online-sales/order/1/retry-shipment', [
+            'reprocess' => 1, 'confirmation' => 1,
+        ])->assertSessionHas('flash_danger');
+        $this->post('/admin/online-sales/order/1/retry-shipment')->assertSessionHas('flash_danger');
+        $this->assertDatabaseHas('order_shipments', ['id' => 1, 'biteship_order_id' => null, 'crew_allocation_status' => 'unknown']);
+        $old = DB::table('order_shipment_histories')->where('note', 'Previous shipment verified by administrator before reprocessing')->first();
+        $this->assertSame('old-ship', json_decode($old->raw_payload, true)['biteship_order_id']);
+    }
+
+    public function test_admin_cannot_process_unpaid_cancelled_or_uncertain_shipments(): void
+    {
+        $this->order(1);
+        $this->order(2);
+        $this->order(3);
+        DB::table('payments')->where('order_id', 1)->delete();
+        DB::table('order_shipments')->where('id', 2)->update(['status' => 'canceled']);
+        DB::table('order_shipments')->where('id', 3)->update(['crew_allocation_status' => 'unknown']);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        Http::fake();
+        $this->actingAs($this->crew(4));
+        foreach ([1, 2, 3] as $id) {
+            $this->post("/admin/online-sales/order/{$id}/retry-shipment")->assertSessionHas('flash_danger');
+        }
+        Http::assertNothingSent();
+        $this->assertNull(DB::table('orders')->where('id', 2)->value('pic_id'));
+    }
+
+    public function test_admin_can_reconcile_uncertain_legacy_shipment(): void
+    {
+        $this->order(1, ['crew_fulfillment' => false, 'status' => 'processing', 'pic_id' => 4]);
+        DB::table('order_shipments')->where('id', 1)->update(['crew_allocation_status' => 'unknown']);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        Http::fake(['*/v1/orders/ship-1' => Http::response([
+            'id' => 'ship-1', 'reference_id' => 'ONL-1', 'status' => 'confirmed',
+        ])]);
+        $this->actingAs($this->crew(4))->post('/admin/online-sales/order/1/reconcile-shipment', [
+            'resolution' => 'created', 'confirmation' => '1', 'biteship_order_id' => 'ship-1',
+        ])->assertSessionHas('flash_success');
+        $this->assertDatabaseHas('order_shipments', ['id' => 1, 'biteship_order_id' => 'ship-1', 'crew_allocation_status' => 'created']);
+    }
+
+    public function test_admin_can_reprocess_courier_not_found_without_existing_id(): void
+    {
+        $this->order(1);
+        DB::table('order_shipments')->where('id', 1)->update([
+            'status' => 'courier_not_found', 'crew_allocation_status' => 'failed',
+        ]);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        Http::fake(['*/v1/orders' => Http::response(['id' => 'ship-1', 'status' => 'confirmed'])]);
+        $this->actingAs($this->crew(4))->post('/admin/online-sales/order/1/retry-shipment', [
+            'reprocess' => 1,
+        ])->assertSessionHas('flash_success');
+        $this->assertDatabaseHas('order_shipments', ['id' => 1, 'biteship_order_id' => 'ship-1']);
+        Http::assertSentCount(1);
+    }
+
+    public function test_admin_table_displays_copyable_ids_and_shipment_actions(): void
+    {
+        $this->order(1);
+        $this->order(2);
+        $this->order(3);
+        DB::table('orders')->update(['created_at' => now(), 'updated_at' => now()]);
+        DB::table('order_shipments')->where('id', 2)->update([
+            'status' => 'courier_not_found', 'biteship_order_id' => 'ship-2', 'waybill_id' => 'WB-2',
+            'crew_allocation_status' => 'created',
+        ]);
+        DB::table('order_shipments')->where('id', 3)->update(['status' => 'cancelled']);
+        $this->actingAs($this->crew(4));
+        Livewire::test(OrderTable::class)
+            ->assertSee('ONL-1')->assertSee('Process')->assertSee('Reprocess')
+            ->assertSee('Contact the customer immediately and process the refund in Midtrans.')
+            ->assertSeeHtml('data-shipment-copy="ship-2"')->assertSeeHtml('data-shipment-copy="WB-2"');
+        $this->actingAs($this->crew());
+        Livewire::test(OrderTable::class)->assertForbidden();
+    }
+
+    public function test_crew_table_colors_order_and_shipment_statuses(): void
+    {
+        $this->order(1);
+        DB::table('order_shipments')->where('id', 1)->update(['status' => 'courier_not_found']);
+        $this->actingAs($this->crew());
+        Livewire::test(IncomingOnlineOrderTable::class)
+            ->assertSeeHtml('badge bg-warning')->assertSeeHtml('badge bg-danger')
+            ->assertSee('Pending')->assertSee('Courier Not Found');
     }
 
     public function test_waybill_webhook_and_owned_order_history_appear_on_dashboard(): void

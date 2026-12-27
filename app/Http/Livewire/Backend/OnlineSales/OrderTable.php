@@ -2,6 +2,7 @@
 
 namespace App\Http\Livewire\Backend\OnlineSales;
 
+use App\Domains\Auth\Models\User;
 use App\Models\Order;
 use Illuminate\Database\Eloquent\Builder;
 use Rappasoft\LaravelLivewireTables\DataTableComponent;
@@ -12,6 +13,13 @@ use Rappasoft\LaravelLivewireTables\Views\Filters\SelectFilter;
 class OrderTable extends DataTableComponent
 {
     protected $model = Order::class;
+
+    public function boot(): void
+    {
+        parent::boot();
+        $user = auth()->id() ? User::without(['roles', 'permissions', 'store', 'personalData'])->find(auth()->id()) : null;
+        abort_unless($user && $user->active && $user->isType(User::TYPE_ADMIN), 403);
+    }
 
     public function configure(): void
     {
@@ -61,6 +69,7 @@ class OrderTable extends DataTableComponent
             ->select('orders.*')
             ->online()
             ->with(['shipment'])
+            ->withExists(['payments as confirmed_payment' => fn ($query) => $query->where('payment', 'like', 'midtrans-%')])
             ->without('payments');
     }
 
@@ -80,7 +89,15 @@ class OrderTable extends DataTableComponent
                 ->format(fn ($value) => price_format($value)),
             Column::make('Waybill', 'shipment.waybill_id')
                 ->searchable()
-                ->sortable(),
+                ->sortable()
+                ->label(fn ($row) => view('backend.online-sales.order.includes.identifier', [
+                    'label' => 'Waybill ID', 'value' => $row->shipment?->waybill_id,
+                ])),
+            Column::make('Biteship Order ID', 'shipment.biteship_order_id')
+                ->searchable()
+                ->label(fn ($row) => view('backend.online-sales.order.includes.identifier', [
+                    'label' => 'Biteship order ID', 'value' => $row->shipment?->biteship_order_id,
+                ])),
             Column::make('Courier', 'shipment.courier_company')
                 ->format(fn ($value, $row) => $row->shipment
                     ? strtoupper($row->shipment->courier_company) . ' ' . ($row->shipment->courier_service_name ?? '')

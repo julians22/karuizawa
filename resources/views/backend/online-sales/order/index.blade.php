@@ -14,6 +14,7 @@
     </x-slot>
 
     <x-slot name="body">
+        <div class="alert d-none" role="status" aria-live="polite" data-shipment-copy-message></div>
         @livewire('backend.online-sales.order-table')
     </x-slot>
 

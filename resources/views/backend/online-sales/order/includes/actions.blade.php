@@ -1,33 +1,35 @@
 <x-utils.view-button :href="route('admin.online-sales.order.show', ['order' => $order])" />
 
-<div class="d-inline-block">
-    <a class="btn btn-sm btn-secondary dropdown-toggle" id="moreMenuLink" href="#" role="button" data-coreui-toggle="dropdown" data-boundary="window" aria-haspopup="true" aria-expanded="false">
-        @lang('More')
-    </a>
+@php
+    $shipment = $order->shipment;
+    $cancelled = in_array($shipment?->status, [\App\Models\OrderShipment::STATUS_CANCELLED, 'canceled'], true);
+    $reprocess = $shipment?->status === \App\Models\OrderShipment::STATUS_COURIER_NOT_FOUND;
+    $eligible = $shipment && ! $cancelled && $order->payment === 'midtrans' && $order->confirmed_payment
+        && in_array($order->status, [config('enums.order_status.pending'), config('enums.order_status.processing')], true)
+        && in_array($shipment->crew_allocation_status, [null, \App\Models\OrderShipment::ALLOCATION_FAILED], true)
+        && ! $shipment->biteship_order_id;
+    $verifyReprocess = $reprocess && $shipment->biteship_order_id && ! $shipment->crew_allocation_error
+        && $order->payment === 'midtrans' && $order->confirmed_payment
+        && in_array($order->status, [config('enums.order_status.pending'), config('enums.order_status.processing')], true)
+        && in_array($shipment->crew_allocation_status, [null, \App\Models\OrderShipment::ALLOCATION_FAILED, \App\Models\OrderShipment::ALLOCATION_CREATED], true);
+@endphp
 
-    <div class="dropdown-menu" aria-labelledby="moreMenuLink">
+@if ($cancelled)
+    <span class="text-danger">Contact the customer immediately and process the refund in Midtrans.</span>
+@elseif ($verifyReprocess)
+    <a class="btn btn-sm btn-warning" href="{{ route('admin.online-sales.order.show', $order) }}#reprocess-shipment">Reprocess</a>
+@elseif ($eligible)
+    <form class="d-inline" method="POST" action="{{ route('admin.online-sales.order.retry-shipment', $order) }}">
+        @csrf
+        @if ($reprocess)<input type="hidden" name="reprocess" value="1">@endif
+        <button type="submit" class="btn btn-sm btn-primary" onclick="this.disabled = true; this.form.submit();">
+            {{ $reprocess ? 'Reprocess' : 'Process' }}
+        </button>
+    </form>
+@endif
 
-        @if ($order->shipment && !$order->shipment->biteship_order_id)
-            <x-utils.form-button
-                :action="route('admin.online-sales.order.retry-shipment', [$order])"
-                method="post"
-                name="confirm-item"
-                data-title="{{ __('Retry creating the Biteship shipment for this order?') }}"
-                button-class="dropdown-item"
-            >
-                @lang('Retry Biteship Shipment')
-            </x-utils.form-button>
-        @endif
-
-        @if ($order->shipment && $order->shipment->waybill_id)
-            <x-utils.form-button
-                :action="route('admin.online-sales.order.track-shipment', [$order])"
-                method="post"
-                name="confirm-item"
-                button-class="dropdown-item"
-            >
-                @lang('Track Shipment')
-            </x-utils.form-button>
-        @endif
-    </div>
-</div>
+@if ($shipment?->waybill_id)
+    <x-utils.form-button :action="route('admin.online-sales.order.track-shipment', [$order])" method="post" name="confirm-item" button-class="btn btn-sm btn-secondary">
+        @lang('Track Shipment')
+    </x-utils.form-button>
+@endif

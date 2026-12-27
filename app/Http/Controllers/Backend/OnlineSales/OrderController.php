@@ -3,9 +3,9 @@
 namespace App\Http\Controllers\Backend\OnlineSales;
 
 use App\Http\Controllers\Controller;
-use App\Jobs\CreateBiteshipShipmentJob;
 use App\Models\Order;
 use App\Models\OrderShipment;
+use App\Services\Crew\IncomingOnlineOrders;
 use App\Services\Shipping\BiteshipService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Client\HttpClientException;
@@ -24,7 +24,7 @@ class OrderController extends Controller
     public function show(Order $order)
     {
         $order->load('orderItems.product', 'customer', 'store', 'shipment.histories', 'shipment.customerAddress');
-        $needsReconciliation = $order->crew_fulfillment && $order->shipment
+        $needsReconciliation = $order->isOnline() && $order->shipment
             && in_array($order->shipment->crew_allocation_status, [OrderShipment::ALLOCATION_UNKNOWN, OrderShipment::ALLOCATION_SENDING], true);
 
         return view('backend.online-sales.order.show', compact('order', 'needsReconciliation'));
@@ -37,8 +37,8 @@ class OrderController extends Controller
             'confirmation' => ['accepted'],
             'biteship_order_id' => ['required_if:resolution,created', 'nullable', 'string', 'max:255'],
         ]);
-        if (! $order->crew_fulfillment || ! $order->isOnline()) {
-            return back()->withFlashDanger(__('This order does not use crew fulfillment.'));
+        if (! $order->isOnline()) {
+            return back()->withFlashDanger(__('This order is not an online order.'));
         }
 
         $external = null;
@@ -98,25 +98,26 @@ class OrderController extends Controller
         return back()->withFlashSuccess(__('Shipment reconciliation saved.'));
     }
 
-    public function retryShipment(Order $order)
+    public function retryShipment(Request $request, Order $order, IncomingOnlineOrders $incoming, BiteshipService $biteship)
     {
-        if ($order->crew_fulfillment) {
-            return back()->withFlashDanger(__('Crew must allocate this order from the crew page.'));
+        try {
+            $shipment = $incoming->process(
+                $request->user(),
+                $order->id,
+                $biteship,
+                $request->boolean('reprocess'),
+                $request->boolean('confirmation')
+            );
+        } catch (ValidationException $e) {
+            return back()->withFlashDanger($e->validator->errors()->first());
         }
 
-        $order->load('shipment');
-
-        if (!$order->shipment) {
-            return back()->withFlashDanger(__('This order has no shipment record.'));
+        if ($shipment->crew_allocation_status !== OrderShipment::ALLOCATION_CREATED || $shipment->crew_allocation_error) {
+            return back()->withFlashDanger($shipment->crew_allocation_error
+                ?? __('Shipment outcome requires administrator reconciliation.'));
         }
 
-        if ($order->shipment->biteship_order_id) {
-            return back()->withFlashDanger(__('Shipment already created on Biteship.'));
-        }
-
-        CreateBiteshipShipmentJob::dispatch($order->shipment->id);
-
-        return back()->withFlashSuccess(__('Shipment creation has been queued.'));
+        return back()->withFlashSuccess(__('Shipment created. Copy its IDs to find it in Biteship.'));
     }
 
     public function trackShipment(Order $order, BiteshipService $biteship)

@@ -1,5 +1,21 @@
 const dashboard = document.getElementById('crew-incoming');
 
+document.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-shipment-copy]');
+    if (!button) return;
+    const message = document.querySelector('[data-shipment-copy-message]');
+    try {
+        if (!navigator.clipboard) throw new Error('Clipboard unavailable');
+        await navigator.clipboard.writeText(button.dataset.shipmentCopy);
+        message.textContent = 'ID copied.';
+        message.className = 'alert alert-success';
+    } catch (error) {
+        console.error(error);
+        message.textContent = 'Copy failed. Select the ID and copy it manually.';
+        message.className = 'alert alert-danger';
+    }
+});
+
 if (dashboard) {
     const count = dashboard.querySelector('[data-crew-count]');
     const message = dashboard.querySelector('[data-crew-message]');

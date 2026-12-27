@@ -33,11 +33,19 @@ Laravel Boilerplate provides you with a massive head start on any size web appli
 
 Before deploying the single-order workflow, back up the database and suspend old web traffic and workers. Drain or resolve all old crew shipment and label jobs, including delayed and reserved jobs, without deleting unrelated queue entries. Reconcile all queued, sending, or unknown shipment outcomes using the old release. Verify no old batch jobs or requests can run, then deploy the updated code and run the migrations. The batch removal migration deletes batch history and cannot restore it on rollback; restore the backup if that history is needed. It refuses to remove unresolved shipment batches. Do not run old and new releases simultaneously.
 
-After migration, restart the updated web processes and workers. Workers remain necessary for legacy online orders; the crew workflow itself sends no queued job. Configure the web server and PHP request timeout above the Biteship client's 30-second timeout. Keep `ONLINE_SALES_CREW_FULFILLMENT` disabled until the rollout is complete, and coordinate the new `unpaid` customer API status with external consumers.
+After migration, restart the updated web processes and workers. Manual shipment processing does not use a queued job; other application jobs may still require workers. Configure the web server and PHP request timeout above the Biteship client's 30-second timeout. Keep `ONLINE_SALES_CREW_FULFILLMENT` disabled until the rollout is complete, and coordinate the new `unpaid` customer API status with external consumers.
 
 New online orders move from `unpaid` to `pending` after payment and to `processing` after shipment creation. At `/crew`, an active crew member processes one eligible order at a time; processing assigns that crew member as PIC. Biteship receives `delivery_type: now`, so pickup may start before packing. Copy the Biteship order ID or waybill ID from the dashboard and print the label manually in Biteship. A waybill may arrive later through the Biteship webhook.
 
 If processing is rejected, the assigned crew member can retry. If processing is interrupted or its outcome is unknown, do not retry blindly. Ensure the original web request cannot still create a shipment, verify the result with Biteship, and reconcile it in the admin online-sales order details. Do not mark a shipment as absent until Biteship confirms it does not exist.
+
+### Admin manual shipment rollout
+
+Before deploying the admin manual shipment workflow, stop old web traffic and workers and let all in-flight shipment requests finish. Old workers can create shipments without the new allocation reservation, so do not run old and new releases simultaneously. Inspect previously queued, reserved, failed, and interrupted legacy shipment jobs. Verify their outcomes in Biteship before manually processing any affected order. Old queued shipment jobs without a reservation are ignored by the new code; do not remove unrelated queue jobs. Resume traffic and workers only after this verification and deployment are complete.
+
+Payment confirmation no longer queues legacy Biteship shipments. Admins can process paid eligible online orders individually from Online Sales Management, taking over PIC when needed. Crew can still process only their own eligible crew-fulfillment orders. The existing allocation lock and admin reconciliation apply to both workflows.
+
+For `courier_not_found` with an existing Biteship ID, an admin must verify there is no active courier or pickup before confirming reprocessing. The application also checks the previous ID, reference, and status with Biteship. The previous identifiers are recorded in shipment history; later webhooks for that ID cannot update the replacement shipment. For a cancelled shipment, contact the customer and process any refund manually in Midtrans.
 
 ### Issues
 

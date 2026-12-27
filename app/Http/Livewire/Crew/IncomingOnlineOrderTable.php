@@ -69,8 +69,9 @@ class IncomingOnlineOrderTable extends DataTableComponent
             Column::make('Courier', 'shipment.courier_company')
                 ->format(fn ($value) => $value ? strtoupper($value) : '-'),
             Column::make('Shipment Status', 'shipment.status')
-                ->format(fn ($value) => $value ? str($value)->headline() : '-'),
-            Column::make('Order Status', 'status')->sortable(),
+                ->label(fn ($row) => view('crew.incoming-online.includes.status', ['status' => $row->shipment?->status])),
+            Column::make('Order Status', 'status')->sortable()
+                ->label(fn ($row) => view('crew.incoming-online.includes.status', ['status' => $row->status])),
             Column::make('PIC')->label(fn ($row) => $row->pic?->name ?? 'Unassigned'),
             Column::make('Biteship IDs')->label(fn ($row) => view('crew.incoming-online.includes.identifiers', ['shipment' => $row->shipment])),
             Column::make('Allocation')->label(fn ($row) => view('crew.incoming-online.includes.allocation', [

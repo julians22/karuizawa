@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Api\OnlineSales;
 
 use App\Http\Controllers\Controller;
-use App\Jobs\CreateBiteshipShipmentJob;
 use App\Models\Order;
 use App\Models\Payment;
 use Illuminate\Http\Request;
@@ -15,7 +14,7 @@ class PaymentController extends Controller
     /**
      * Confirm a Midtrans payment for an online order, relayed by the Kizoku
      * frontend's Midtrans webhook. Records the Payment, transitions the order,
-     * and queues legacy shipments after payment success.
+     * leaving shipment creation to an authorized operator.
      */
     public function confirm(Request $request)
     {
@@ -79,11 +78,11 @@ class PaymentController extends Controller
     {
         $transactionId = (string) ($data['transaction_id'] ?? $data['midtrans_order_id']);
 
-        $shipmentId = DB::transaction(function () use ($order, $data, $transactionId) {
+        DB::transaction(function () use ($order, $data, $transactionId) {
             $order = Order::without('payments')->lockForUpdate()->findOrFail($order->id);
 
             if ($order->payments()->where('trans_number', $transactionId)->exists()) {
-                return null;
+                return;
             }
 
             Payment::create([
@@ -107,18 +106,6 @@ class PaymentController extends Controller
                     'status' => config('enums.order_status.processing'),
                 ]);
             }
-
-            if (! $order->crew_fulfillment) {
-                $shipment = $order->shipment;
-
-                return $shipment && ! $shipment->biteship_order_id ? $shipment->id : null;
-            }
-
-            return null;
         });
-
-        if ($shipmentId) {
-            CreateBiteshipShipmentJob::dispatch($shipmentId);
-        }
     }
 }

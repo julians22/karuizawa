@@ -4,7 +4,6 @@ namespace App\Http\Controllers\Api\OnlineSales;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\OnlineSales\CheckoutRequest;
-use App\Jobs\CreateBiteshipShipmentJob;
 use App\Models\Customer;
 use App\Models\CustomerAddress;
 use App\Models\Order;
@@ -120,9 +119,6 @@ class CheckoutController extends Controller
                 'message' => $th->getMessage(),
             ], 422);
         }
-
-        // Legacy shipments are queued after payment; crew-fulfillment shipments are
-        // created only after a crew member allocates the paid order.
 
         $order->load('orderItems.product', 'customer', 'shipment');
 
