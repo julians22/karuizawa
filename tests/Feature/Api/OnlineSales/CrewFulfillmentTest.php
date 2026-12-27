@@ -4,12 +4,10 @@ namespace Tests\Feature\Api\OnlineSales;
 
 use App\Domains\Auth\Models\User;
 use App\Jobs\CreateBiteshipShipmentJob;
-use App\Jobs\ProcessCrewShipmentBatch;
 use App\Http\Livewire\Crew\IncomingOnlineOrderTable;
 use App\Http\Controllers\Api\OnlineSales\CheckoutController;
 use App\Http\Requests\OnlineSales\CheckoutRequest;
 use App\Models\Customer;
-use App\Models\CrewShipmentBatch;
 use App\Services\Shipping\BiteshipService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\TestCase;
@@ -96,6 +94,8 @@ class CrewFulfillmentTest extends TestCase
             $table->json('raw_response')->nullable();
             $table->timestamps();
         });
+        (require database_path('migrations/2026_12_28_000001_add_crew_allocation_to_shipments.php'))->up();
+        (require database_path('migrations/2026_12_28_000002_remove_crew_shipment_batches.php'))->up();
         Schema::create('order_shipment_histories', function (Blueprint $table) {
             $table->id();
             $table->unsignedBigInteger('order_shipment_id');
@@ -144,7 +144,7 @@ class CrewFulfillmentTest extends TestCase
             ['id' => 4, 'type' => 'admin', 'name' => 'Admin', 'active' => true],
         ]);
         DB::table('customers')->insert(['id' => 1, 'full_name' => 'Customer']);
-        config(['services.online_sales.payment_token' => 'test-token', 'biteship.label_hosts' => ['biteship.com']]);
+        config(['services.online_sales.payment_token' => 'test-token']);
         Queue::fake();
     }
 
@@ -231,12 +231,8 @@ class CrewFulfillmentTest extends TestCase
         $this->order(6, ['source' => 'offline']);
 
         $this->actingAs($this->crew())->getJson('/crew/incoming-online-orders/count')->assertOk()->assertJson(['count' => 2]);
-        $this->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1, 3]])->assertUnprocessable();
+        $this->postJson('/crew/incoming-online-orders/orders/3/process')->assertUnprocessable();
         $this->assertNull(DB::table('orders')->where('id', 1)->value('pic_id'));
-        $this->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1, 2]])->assertAccepted();
-        $this->assertSame(1, DB::table('orders')->where('id', 1)->value('pic_id'));
-        $this->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1]])->assertUnprocessable();
-        Queue::assertPushed(ProcessCrewShipmentBatch::class, 1);
     }
 
     public function test_queue_displays_only_visible_pending_and_owned_processing_orders(): void
@@ -264,24 +260,23 @@ class CrewFulfillmentTest extends TestCase
 
         $this->actingAs($this->crew())->get('/crew')->assertOk()->assertSeeLivewire('crew.incoming-online-order-table');
         Livewire::test(IncomingOnlineOrderTable::class)
-            ->assertSee('ONL-1')->assertSee('ONL-2')->assertSee('Claim')->assertSee('Ready')->assertSee('Not eligible')
+            ->assertSee('ONL-1')->assertSee('ONL-2')->assertSee('Process')->assertSee('Ready')->assertSee('Not eligible')
             ->assertDontSee('ONL-3')->assertDontSee('ONL-4')->assertDontSee('ONL-5');
     }
 
-    public function test_table_actions_enforce_ownership_and_batch_limit(): void
+    public function test_table_process_enforces_ownership_and_assigns_pic(): void
     {
         $this->order(1);
         $this->order(2, ['pic_id' => 2]);
         $this->actingAs($this->crew());
 
-        Livewire::test(IncomingOnlineOrderTable::class)->call('claim', 1)->assertDispatched('crew-orders-changed');
+        Http::fake(['*/v1/orders' => Http::response(['id' => 'ship-1', 'status' => 'confirmed'])]);
+        Livewire::test(IncomingOnlineOrderTable::class)->call('process', 1)
+            ->assertDispatched('crew-orders-changed')->assertSee('ship-1')->assertSeeHtml('data-crew-copy="ship-1"');
         $this->assertSame(1, DB::table('orders')->where('id', 1)->value('pic_id'));
-        Livewire::test(IncomingOnlineOrderTable::class)->call('claim', 2)->assertDispatched('crew-orders-error');
-        Livewire::test(IncomingOnlineOrderTable::class)->set('selected', array_map('strval', range(1, 11)))
-            ->call('allocate')->assertDispatched('crew-orders-error');
-        Livewire::test(IncomingOnlineOrderTable::class)->set('selected', ['1'])
-            ->call('allocate')->assertDispatched('crew-batch-created');
-        Queue::assertPushed(ProcessCrewShipmentBatch::class, 1);
+        Livewire::test(IncomingOnlineOrderTable::class)->call('process', 2)->assertDispatched('crew-orders-error');
+        Http::assertSentCount(1);
+        Queue::assertNothingPushed();
     }
 
     public function test_table_search_and_status_filter_respect_crew_visibility(): void
@@ -303,7 +298,7 @@ class CrewFulfillmentTest extends TestCase
         $this->actingAs($this->crew());
         $table = Livewire::test(IncomingOnlineOrderTable::class);
         DB::table('users')->where('id', 1)->update(['type' => 'user']);
-        $table->call('allocate')->assertForbidden();
+        $table->call('process', 1)->assertForbidden();
     }
 
     public function test_table_paginates_visible_orders(): void
@@ -355,18 +350,18 @@ class CrewFulfillmentTest extends TestCase
         Livewire::test(IncomingOnlineOrderTable::class)->assertForbidden();
     }
 
-    public function test_non_crew_cannot_access_orders_and_selection_is_limited(): void
+    public function test_non_crew_cannot_access_orders_or_process(): void
     {
         $this->order(1);
         $this->actingAs($this->crew(3))->getJson('/crew/incoming-online-orders/count')->assertRedirect();
-        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/batches', ['order_ids' => range(1, 11)])->assertUnprocessable();
+        $this->postJson('/crew/incoming-online-orders/orders/1/process')->assertRedirect();
     }
 
     public function test_pending_status_alone_does_not_authorize_an_unpaid_order(): void
     {
         $this->order(1);
         DB::table('payments')->where('order_id', 1)->delete();
-        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1]])
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')
             ->assertUnprocessable();
     }
 
@@ -376,18 +371,8 @@ class CrewFulfillmentTest extends TestCase
         $crew = $this->crew();
         $this->actingAs($crew);
         DB::table('users')->where('id', 1)->update(['type' => 'user']);
-        $this->postJson('/crew/incoming-online-orders/orders/1/claim')->assertForbidden();
+        $this->postJson('/crew/incoming-online-orders/orders/1/process')->assertForbidden();
         $this->assertNull(DB::table('orders')->where('id', 1)->value('pic_id'));
-    }
-
-    public function test_ten_eligible_orders_can_be_allocated_together(): void
-    {
-        foreach (range(1, 10) as $id) {
-            $this->order($id);
-        }
-        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/batches', ['order_ids' => range(1, 10)])
-            ->assertAccepted();
-        $this->assertSame(10, DB::table('crew_shipment_batch_items')->count());
     }
 
     public function test_queue_query_count_does_not_grow_per_order(): void
@@ -405,28 +390,10 @@ class CrewFulfillmentTest extends TestCase
         $this->assertSame($single, count(DB::getQueryLog()));
     }
 
-    public function test_only_batch_owner_can_view_or_retry_labels(): void
+    public function test_process_route_uses_csrf_protected_web_middleware(): void
     {
-        $this->order(1);
-        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1]])->assertAccepted();
-        $this->actingAs($this->crew(2))->getJson('/crew/incoming-online-orders/batches/1')->assertForbidden();
-        $this->postJson('/crew/incoming-online-orders/batches/1/labels')->assertForbidden();
-    }
-
-    public function test_batch_routes_use_csrf_protected_web_middleware(): void
-    {
-        $route = app('router')->getRoutes()->getByName('crew.incoming-online.create-batch');
+        $route = app('router')->getRoutes()->getByName('crew.incoming-online.process');
         $this->assertContains(\App\Http\Middleware\VerifyCsrfToken::class, app('router')->gatherRouteMiddleware($route));
-    }
-
-    public function test_batch_history_is_paginated_for_the_current_crew(): void
-    {
-        $this->order(1);
-        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1]])->assertAccepted();
-        $this->getJson('/crew/incoming-online-orders/batches')
-            ->assertOk()->assertJsonCount(1, 'data')->assertJsonPath('last_page', 1);
-        $this->actingAs($this->crew(2))->getJson('/crew/incoming-online-orders/batches')
-            ->assertOk()->assertJsonCount(0, 'data');
     }
 
     public function test_legacy_order_endpoints_cannot_expose_or_modify_new_workflow_orders(): void
@@ -457,35 +424,6 @@ class CrewFulfillmentTest extends TestCase
         $this->assertSame('completed', DB::table('orders')->where('id', 1)->value('status'));
     }
 
-    public function test_batch_creates_shipments_and_requests_only_successful_labels(): void
-    {
-        $this->order(1);
-        $this->order(2);
-        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1, 2]])->assertAccepted();
-        Http::fake([
-            '*/v1/orders' => Http::sequence()
-                ->push(['id' => 'ship-1', 'status' => 'confirmed'], 200)
-                ->push(['message' => 'invalid'], 422),
-            '*/v1/bulk_shipping_labels' => Http::response([
-                'success' => true,
-                'bulk_label' => ['id' => 'label-1', 'status' => 'pending'],
-            ], 202),
-        ]);
-        $service = app(BiteshipService::class);
-        (new ProcessCrewShipmentBatch(1))->handle($service);
-        (new ProcessCrewShipmentBatch(1, true))->handle($service);
-
-        $this->assertSame('processing', DB::table('orders')->where('id', 1)->value('status'));
-        $this->assertSame('pending', DB::table('orders')->where('id', 2)->value('status'));
-        $this->assertSame('created', DB::table('crew_shipment_batch_items')->where('order_id', 1)->value('status'));
-        $this->assertSame('failed', DB::table('crew_shipment_batch_items')->where('order_id', 2)->value('status'));
-        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/v1/bulk_shipping_labels')
-            && $request['order_ids'] === ['ship-1']
-            && $request['settings']['paper_size'] === '10x15cm');
-        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/v1/orders')
-            && $request['delivery_type'] === 'now');
-    }
-
     public function test_unapproved_new_shipment_job_does_not_call_biteship(): void
     {
         $this->order(1);
@@ -494,148 +432,120 @@ class CrewFulfillmentTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_unknown_shipment_outcome_cannot_be_submitted_again(): void
+    public function test_processing_creates_one_shipment_and_blocks_competing_crew(): void
     {
         $this->order(1);
-        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1]])->assertAccepted();
+        $other = $this->crew(2);
+        Http::fake(function ($request) use ($other) {
+            $this->assertSame('sending', DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_status'));
+            try {
+                app(\App\Services\Crew\IncomingOnlineOrders::class)->process($other, 1, app(BiteshipService::class));
+                $this->fail('Concurrent allocation should be rejected.');
+            } catch (\Illuminate\Validation\ValidationException $exception) {
+                $this->assertNotEmpty($exception->errors());
+            }
+
+            return Http::response(['id' => 'ship-1', 'status' => 'confirmed', 'courier' => ['waybill_id' => 'WB-1']]);
+        });
+
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')
+            ->assertOk()->assertJsonPath('biteship_order_id', 'ship-1')->assertJsonPath('waybill_id', 'WB-1');
+        $this->assertSame(1, DB::table('orders')->where('id', 1)->value('pic_id'));
+        $this->assertSame('processing', DB::table('orders')->where('id', 1)->value('status'));
+        $this->assertSame('created', DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_status'));
+        $this->postJson('/crew/incoming-online-orders/orders/1/process')->assertUnprocessable();
+        Http::assertSentCount(1);
+        Http::assertSent(fn ($request) => str_ends_with($request->url(), '/v1/orders') && $request['delivery_type'] === 'now');
+        Queue::assertNothingPushed();
+    }
+
+    public function test_rejected_shipment_keeps_pic_and_allows_only_that_crew_to_retry(): void
+    {
+        $this->order(1);
+        Http::fake(['*/v1/orders' => Http::sequence()->push(['message' => 'invalid'], 422)
+            ->push(['id' => 'ship-1', 'status' => 'confirmed'], 200)]);
+
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')
+            ->assertUnprocessable()->assertJsonPath('allocation_status', 'failed');
+        $this->assertSame(1, DB::table('orders')->where('id', 1)->value('pic_id'));
+        $this->actingAs($this->crew(2))->postJson('/crew/incoming-online-orders/orders/1/process')->assertUnprocessable();
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')->assertOk();
+        Http::assertSentCount(2);
+    }
+
+    public function test_timeout_blocks_retry_until_reconciled(): void
+    {
+        $this->order(1);
         $service = $this->mock(BiteshipService::class);
         $service->shouldReceive('createOrder')->once()->andThrow(new \Illuminate\Http\Client\ConnectionException('timeout'));
-        (new ProcessCrewShipmentBatch(1))->handle($service);
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')
+            ->assertStatus(409)->assertJsonPath('allocation_status', 'unknown');
+        $this->postJson('/crew/incoming-online-orders/orders/1/process')->assertUnprocessable();
+        $this->assertSame('unknown', DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_status'));
+    }
 
-        $this->assertSame('unknown', DB::table('crew_shipment_batch_items')->where('order_id', 1)->value('status'));
-        $this->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1]])->assertUnprocessable();
+    public function test_server_error_and_success_without_order_id_are_uncertain(): void
+    {
+        $this->order(1);
+        $this->order(2);
+        Http::fake(['*/v1/orders' => Http::sequence()->push(['message' => 'unavailable'], 500)
+            ->push(['status' => 'confirmed'], 200)]);
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')
+            ->assertStatus(409)->assertJsonPath('allocation_status', 'unknown');
+        $this->postJson('/crew/incoming-online-orders/orders/2/process')
+            ->assertStatus(409)->assertJsonPath('allocation_status', 'unknown');
+        $this->postJson('/crew/incoming-online-orders/orders/1/process')->assertUnprocessable();
+        $this->postJson('/crew/incoming-online-orders/orders/2/process')->assertUnprocessable();
+        Http::assertSentCount(2);
+    }
+
+    public function test_stale_response_cannot_override_reconciled_attempt(): void
+    {
+        $this->order(1);
+        Http::fake(function () {
+            DB::table('order_shipments')->where('order_id', 1)->update([
+                'crew_allocation_status' => 'failed', 'crew_allocation_token' => null,
+                'crew_allocation_error' => 'Reconciled by administrator.',
+            ]);
+            return Http::response(['id' => 'old-response', 'status' => 'confirmed']);
+        });
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')->assertStatus(409);
+        $this->assertNull(DB::table('order_shipments')->where('order_id', 1)->value('biteship_order_id'));
+        $this->assertSame('unknown', DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_status'));
+        $this->postJson('/crew/incoming-online-orders/orders/1/process')->assertUnprocessable();
+    }
+
+    public function test_late_response_warns_when_another_shipment_is_already_recorded(): void
+    {
+        $this->order(1);
+        Http::fake(function () {
+            DB::table('order_shipments')->where('order_id', 1)->update([
+                'crew_allocation_status' => 'created', 'crew_allocation_token' => null,
+                'biteship_order_id' => 'new-shipment',
+            ]);
+            return Http::response(['id' => 'late-shipment', 'status' => 'confirmed']);
+        });
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')->assertStatus(409);
+        $shipment = DB::table('order_shipments')->where('order_id', 1)->first();
+        $this->assertSame('new-shipment', $shipment->biteship_order_id);
+        $this->assertStringContainsString('late Biteship response', $shipment->crew_allocation_error);
     }
 
     public function test_successful_shipment_does_not_overwrite_concurrent_cancellation(): void
     {
         $this->order(1);
-        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1]])->assertAccepted();
         Http::fake(function () {
             DB::table('orders')->where('id', 1)->update(['status' => 'cancelled']);
-            return Http::response(['id' => 'ship-1', 'status' => 'confirmed'], 200);
+            return Http::response(['id' => 'ship-1', 'status' => 'confirmed']);
         });
-
-        (new ProcessCrewShipmentBatch(1))->handle(app(BiteshipService::class));
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')->assertOk();
         $this->assertSame('cancelled', DB::table('orders')->where('id', 1)->value('status'));
-        $this->assertSame('created', DB::table('crew_shipment_batch_items')->where('order_id', 1)->value('status'));
     }
 
-    public function test_label_polling_reports_partial_success_and_blocks_untrusted_redirects(): void
+    public function test_admin_reconciliation_requires_matching_biteship_reference(): void
     {
         $this->order(1, ['pic_id' => 1]);
-        $batch = CrewShipmentBatch::create(['user_id' => 1, 'status' => 'label_pending', 'label_id' => 'label-1']);
-        $batch->items()->create(['order_id' => 1, 'status' => 'created']);
-        Http::fake(['*/v1/bulk_shipping_labels/label-1' => Http::response([
-            'success' => true,
-            'bulk_label' => [
-                'id' => 'label-1', 'status' => 'completed', 'file_url' => 'https://evil.example/label.pdf',
-                'processed_count' => 1, 'order_count' => 2, 'error_message' => 'One order omitted.',
-            ],
-        ])]);
-
-        $this->actingAs($this->crew())->getJson('/crew/incoming-online-orders/batches/1')
-            ->assertOk()->assertJsonPath('label.error', 'One order omitted.')->assertJsonPath('label.print_url', null);
-        $this->get('/crew/incoming-online-orders/batches/1/print')->assertNotFound();
-    }
-
-    public function test_completed_label_redirects_only_to_trusted_https_host(): void
-    {
-        $this->order(1, ['pic_id' => 1]);
-        $batch = CrewShipmentBatch::create([
-            'user_id' => 1,
-            'status' => 'finished',
-            'label_result' => ['status' => 'completed', 'file_url' => 'https://files.biteship.com/label.pdf'],
-        ]);
-        $batch->items()->create(['order_id' => 1, 'status' => 'created']);
-        $this->actingAs($this->crew())->get('/crew/incoming-online-orders/batches/1/print')
-            ->assertRedirect('https://files.biteship.com/label.pdf');
-    }
-
-    public function test_existing_bulk_label_response_is_accepted(): void
-    {
-        $this->order(1, ['pic_id' => 1, 'status' => 'processing']);
-        DB::table('order_shipments')->where('order_id', 1)->update(['biteship_order_id' => 'ship-1']);
-        $batch = CrewShipmentBatch::create(['user_id' => 1, 'status' => 'label_queued']);
-        $batch->items()->create(['order_id' => 1, 'status' => 'created']);
-        Http::fake(['*/v1/bulk_shipping_labels' => Http::response([
-            'success' => true, 'bulk_label' => ['id' => 'existing', 'status' => 'processing'],
-        ], 200)]);
-        (new ProcessCrewShipmentBatch($batch->id, true))->handle(app(BiteshipService::class));
-        $this->assertSame('label_pending', $batch->fresh()->status);
-        $this->assertSame('existing', $batch->fresh()->label_id);
-    }
-
-    public function test_failed_label_request_can_be_retried_without_recreating_shipments(): void
-    {
-        $this->order(1, ['pic_id' => 1, 'status' => 'processing']);
-        DB::table('order_shipments')->where('order_id', 1)->update(['biteship_order_id' => 'ship-1']);
-        $batch = CrewShipmentBatch::create(['user_id' => 1, 'status' => 'label_queued']);
-        $batch->items()->create(['order_id' => 1, 'status' => 'created']);
-        Http::fake(['*/v1/bulk_shipping_labels' => Http::response(['message' => 'unavailable'], 500)]);
-
-        (new ProcessCrewShipmentBatch($batch->id, true))->handle(app(BiteshipService::class));
-        $this->assertSame('label_failed', $batch->fresh()->status);
-        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/batches/1/labels')->assertAccepted();
-        $this->assertSame('label_queued', $batch->fresh()->status);
-        Http::assertSentCount(1);
-    }
-
-    public function test_reconciled_shipments_can_be_added_to_a_new_label(): void
-    {
-        $this->order(1, ['pic_id' => 1, 'status' => 'processing']);
-        $this->order(2, ['pic_id' => 1, 'status' => 'processing']);
-        DB::table('order_shipments')->where('order_id', 1)->update(['biteship_order_id' => 'ship-1']);
-        DB::table('order_shipments')->where('order_id', 2)->update(['biteship_order_id' => 'ship-2']);
-        $batch = CrewShipmentBatch::create([
-            'user_id' => 1, 'status' => 'finished', 'label_id' => 'old-label',
-            'label_result' => ['status' => 'completed', 'order_ids' => ['ship-1']],
-        ]);
-        $batch->items()->create(['order_id' => 1, 'status' => 'created']);
-        $batch->items()->create(['order_id' => 2, 'status' => 'created']);
-
-        $this->actingAs($this->crew())->getJson('/crew/incoming-online-orders/batches/1')
-            ->assertOk()->assertJsonPath('can_retry_labels', true);
-        $this->postJson('/crew/incoming-online-orders/batches/1/labels')->assertAccepted();
-        $this->assertSame('label_queued', $batch->fresh()->status);
-    }
-
-    public function test_stale_label_worker_cannot_overwrite_a_new_attempt(): void
-    {
-        $this->order(1, ['pic_id' => 1, 'status' => 'processing']);
-        DB::table('order_shipments')->where('order_id', 1)->update(['biteship_order_id' => 'ship-1']);
-        $batch = CrewShipmentBatch::create(['user_id' => 1, 'status' => 'label_queued']);
-        $batch->items()->create(['order_id' => 1, 'status' => 'created']);
-        Http::fake(function () use ($batch) {
-            DB::table('crew_shipment_batches')->where('id', $batch->id)->update(['label_attempt' => 'new-attempt']);
-            return Http::response(['success' => true, 'bulk_label' => ['id' => 'stale', 'status' => 'pending']], 202);
-        });
-
-        (new ProcessCrewShipmentBatch($batch->id, true))->handle(app(BiteshipService::class));
-        $this->assertSame('label_creating', $batch->fresh()->status);
-        $this->assertNull($batch->fresh()->label_id);
-    }
-
-    public function test_stalled_batch_recovery_never_retries_an_unknown_shipment(): void
-    {
-        $this->order(1, ['pic_id' => 1]);
-        $this->order(2, ['pic_id' => 1]);
-        $batch = CrewShipmentBatch::create(['user_id' => 1, 'status' => 'processing']);
-        $batch->items()->create(['order_id' => 1, 'status' => 'sending']);
-        $batch->items()->create(['order_id' => 2, 'status' => 'queued']);
-        DB::table('crew_shipment_batches')->where('id', $batch->id)->update(['updated_at' => now()->subMinutes(20)]);
-
-        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/batches/1/recover')->assertOk();
-        $this->assertSame('unknown', DB::table('crew_shipment_batch_items')->where('order_id', 1)->value('status'));
-        $this->assertSame('failed', DB::table('crew_shipment_batch_items')->where('order_id', 2)->value('status'));
-        $this->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [1]])->assertUnprocessable();
-        $this->postJson('/crew/incoming-online-orders/batches', ['order_ids' => [2]])->assertAccepted();
-    }
-
-    public function test_admin_can_reconcile_only_a_verified_matching_external_order(): void
-    {
-        $this->order(1, ['pic_id' => 1]);
-        $batch = CrewShipmentBatch::create(['user_id' => 1, 'status' => 'finished']);
-        $batch->items()->create(['order_id' => 1, 'status' => 'unknown']);
+        DB::table('order_shipments')->where('order_id', 1)->update(['crew_allocation_status' => 'unknown']);
         $this->withoutMiddleware([
             \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
             \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
@@ -646,35 +556,83 @@ class CrewFulfillmentTest extends TestCase
         $this->actingAs($this->crew(4))->post('/admin/online-sales/order/1/reconcile-shipment', [
             'resolution' => 'created', 'confirmation' => '1', 'biteship_order_id' => 'ship-1',
         ])->assertRedirect();
-        $this->assertSame('unknown', DB::table('crew_shipment_batch_items')->where('order_id', 1)->value('status'));
-
+        $this->assertSame('unknown', DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_status'));
         $this->post('/admin/online-sales/order/1/reconcile-shipment', [
             'resolution' => 'created', 'confirmation' => '1', 'biteship_order_id' => 'ship-1',
         ])->assertRedirect();
-        $this->assertSame('created', DB::table('crew_shipment_batch_items')->where('order_id', 1)->value('status'));
+        $this->assertSame('created', DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_status'));
         $this->assertSame('ship-1', DB::table('order_shipments')->where('order_id', 1)->value('biteship_order_id'));
     }
 
-    public function test_new_migrations_can_be_rolled_back(): void
-    {
-        (require database_path('migrations/2026_12_27_000002_create_crew_shipment_batches.php'))->down();
-        (require database_path('migrations/2026_12_27_000001_add_crew_fulfillment_to_orders.php'))->down();
-
-        $this->assertFalse(Schema::hasTable('crew_shipment_batches'));
-        $this->assertFalse(Schema::hasColumn('orders', 'pic_id'));
-        $this->assertFalse(Schema::hasColumn('orders', 'crew_fulfillment'));
-    }
-
-    public function test_deleting_a_crew_user_clears_the_pic_and_batch_owner(): void
+    public function test_admin_can_clear_an_interrupted_attempt_only_after_confirmation(): void
     {
         $this->order(1, ['pic_id' => 1]);
-        $batch = CrewShipmentBatch::create(['user_id' => 1, 'status' => 'finished']);
-        $batch->items()->create(['order_id' => 1, 'status' => 'failed']);
-        DB::table('users')->where('id', 1)->delete();
+        DB::table('order_shipments')->where('order_id', 1)->update([
+            'crew_allocation_status' => 'sending', 'crew_allocation_token' => 'old-attempt',
+        ]);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        $this->actingAs($this->crew(4))->post('/admin/online-sales/order/1/reconcile-shipment', [
+            'resolution' => 'not_created',
+        ])->assertSessionHasErrors('confirmation');
+        $this->assertSame('sending', DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_status'));
+        $this->post('/admin/online-sales/order/1/reconcile-shipment', [
+            'resolution' => 'not_created', 'confirmation' => '1',
+        ])->assertRedirect();
+        $this->assertSame('failed', DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_status'));
+        $this->assertNull(DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_token'));
+        Http::fake(['*/v1/orders' => Http::response(['id' => 'ship-1', 'status' => 'confirmed'])]);
+        $this->actingAs($this->crew())->postJson('/crew/incoming-online-orders/orders/1/process')->assertOk();
+    }
 
+    public function test_waybill_webhook_and_owned_order_history_appear_on_dashboard(): void
+    {
+        $this->order(1, ['pic_id' => 1, 'status' => 'processing']);
+        $this->order(2, ['pic_id' => 1, 'status' => 'completed']);
+        $this->order(3, ['pic_id' => 1, 'status' => 'cancelled']);
+        $this->order(4, ['pic_id' => 2, 'status' => 'completed']);
+        DB::table('order_shipments')->where('order_id', 1)->update(['biteship_order_id' => 'ship-1']);
+        $this->actingAs($this->crew());
+        $table = Livewire::test(IncomingOnlineOrderTable::class)->assertDontSee('WB-1');
+        config(['biteship.webhook_signature_key' => null, 'biteship.webhook_signature_secret' => null, 'biteship.webhook_token' => 'test-webhook']);
+        $this->withHeader('Authorization', 'test-webhook')->postJson('/api/v1/online-sales/webhooks/biteship', [
+            'event' => 'order.waybill_id', 'order_id' => 'ship-1', 'courier_waybill_id' => 'WB-1',
+        ])->assertOk();
+        $table->dispatch('refresh-crew-orders')
+            ->assertSee('ship-1')->assertSee('WB-1')->assertSeeHtml('data-crew-copy="WB-1"')
+            ->assertSee('ONL-2')->assertSee('ONL-3')->assertDontSee('ONL-4');
+        $this->getJson('/crew/incoming-online-orders')->assertJsonFragment(['waybill_id' => 'WB-1']);
+    }
+
+    public function test_batch_removal_refuses_unresolved_items_and_preserves_known_failure(): void
+    {
+        (require database_path('migrations/2026_12_27_000002_create_crew_shipment_batches.php'))->up();
+        $this->order(1, ['pic_id' => 1]);
+        DB::table('crew_shipment_batches')->insert(['id' => 1, 'user_id' => 1, 'status' => 'finished']);
+        DB::table('crew_shipment_batch_items')->insert(['batch_id' => 1, 'order_id' => 1, 'status' => 'unknown']);
+        $migration = require database_path('migrations/2026_12_28_000002_remove_crew_shipment_batches.php');
+        try {
+            $migration->up();
+            $this->fail('Unresolved batches must block migration.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('Resolve', $exception->getMessage());
+        }
+        $this->assertTrue(Schema::hasTable('crew_shipment_batch_items'));
+        DB::table('crew_shipment_batch_items')->update(['status' => 'failed', 'error' => 'Rejected']);
+        $migration->up();
+        $this->assertFalse(Schema::hasTable('crew_shipment_batches'));
+        $this->assertSame('failed', DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_status'));
+        $this->assertSame('Rejected', DB::table('order_shipments')->where('order_id', 1)->value('crew_allocation_error'));
+        $this->expectException(\RuntimeException::class);
+        $migration->down();
+    }
+
+    public function test_deleting_a_crew_user_clears_the_pic(): void
+    {
+        $this->order(1, ['pic_id' => 1]);
+        DB::table('users')->where('id', 1)->delete();
         $this->assertNull(DB::table('orders')->where('id', 1)->value('pic_id'));
-        $this->assertNull(DB::table('crew_shipment_batches')->where('id', $batch->id)->value('user_id'));
-        DB::table('orders')->where('id', 1)->delete();
-        $this->assertSame(0, DB::table('crew_shipment_batch_items')->count());
     }
 }

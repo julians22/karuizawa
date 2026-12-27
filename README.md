@@ -31,15 +31,13 @@ Laravel Boilerplate provides you with a massive head start on any size web appli
 
 ### Crew online order fulfillment
 
-Deploy the migrations and updated web and queue workers before setting `ONLINE_SALES_CREW_FULFILLMENT=true`. Keep the flag disabled during a rolling deployment. Drain or stop older workers and reconcile in-flight shipments before enabling it. Existing orders keep their legacy payment and shipment workflow.
+Before deploying the single-order workflow, back up the database and suspend old web traffic and workers. Drain or resolve all old crew shipment and label jobs, including delayed and reserved jobs, without deleting unrelated queue entries. Reconcile all queued, sending, or unknown shipment outcomes using the old release. Verify no old batch jobs or requests can run, then deploy the updated code and run the migrations. The batch removal migration deletes batch history and cannot restore it on rollback; restore the backup if that history is needed. It refuses to remove unresolved shipment batches. Do not run old and new releases simultaneously.
 
-New online orders move from `unpaid` to `pending` after payment and to `processing` after shipment creation. Crew can claim and allocate up to 10 orders per batch. Biteship receives `delivery_type: now`, so pickup may start before packing is complete. Use an asynchronous queue with a running worker; its retry/visibility timeout must exceed the batch job's 480-second timeout.
+After migration, restart the updated web processes and workers. Workers remain necessary for legacy online orders; the crew workflow itself sends no queued job. Configure the web server and PHP request timeout above the Biteship client's 30-second timeout. Keep `ONLINE_SALES_CREW_FULFILLMENT` disabled until the rollout is complete, and coordinate the new `unpaid` customer API status with external consumers.
 
-Active crew members can open the incoming order dashboard at `/crew`. The table shows unassigned pending orders and their own pending or processing orders. Select only orders marked Ready for bulk allocation.
+New online orders move from `unpaid` to `pending` after payment and to `processing` after shipment creation. At `/crew`, an active crew member processes one eligible order at a time; processing assigns that crew member as PIC. Biteship receives `delivery_type: now`, so pickup may start before packing. Copy the Biteship order ID or waybill ID from the dashboard and print the label manually in Biteship. A waybill may arrive later through the Biteship webhook.
 
-Bulk shipping labels require a Biteship Grow plan or higher and live orders. Set `BITESHIP_LABEL_HOSTS` to the verified comma-separated hostnames or parent domains used by Biteship's label URLs. The default trusts `biteship.com` and its subdomains. The label API is asynchronous; crew can reopen batches and retry failed label generation.
-
-If a shipment outcome is unknown, stop the relevant worker and reconcile the order in the admin online-sales order details before retrying. Do not mark a shipment as absent until Biteship confirms it does not exist. Coordinate the new `unpaid` customer API status with external consumers before enabling the flag.
+If processing is rejected, the assigned crew member can retry. If processing is interrupted or its outcome is unknown, do not retry blindly. Ensure the original web request cannot still create a shipment, verify the result with Biteship, and reconcile it in the admin online-sales order details. Do not mark a shipment as absent until Biteship confirms it does not exist.
 
 ### Issues
 

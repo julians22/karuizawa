@@ -16,7 +16,7 @@
         @if ($needsReconciliation)
             <div class="alert alert-warning">
                 <strong>@lang('Shipment outcome unknown.')</strong>
-                @lang('Before marking an order as not created, stop its worker and verify with Biteship that no shipment exists for this reference. An incorrect confirmation can create a duplicate shipment.')
+                @lang('Before reconciling, ensure the original processing request cannot still create a shipment. Wait for it to finish or stop the PHP worker, then verify the shipment with Biteship. An incorrect confirmation can create a duplicate shipment.')
                 <form method="POST" action="{{ route('admin.online-sales.order.reconcile-shipment', $order) }}">
                     @csrf
                     <div class="my-2">
@@ -30,7 +30,7 @@
                         <label for="biteship_order_id">@lang('Biteship order ID, if created')</label>
                         <input type="text" name="biteship_order_id" id="biteship_order_id" class="form-control">
                     </div>
-                    <label><input type="checkbox" name="confirmation" value="1" required> @lang('I verified this resolution with Biteship and stopped any in-flight worker.')</label>
+                    <label><input type="checkbox" name="confirmation" value="1" required> @lang('I verified this resolution with Biteship and ensured the original request is no longer running.')</label>
                     <button class="btn btn-warning" type="submit">@lang('Save reconciliation')</button>
                 </form>
             </div>

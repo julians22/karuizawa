@@ -3,63 +3,43 @@
 namespace App\Services\Crew;
 
 use App\Domains\Auth\Models\User;
-use App\Jobs\ProcessCrewShipmentBatch;
-use App\Models\CrewShipmentBatch;
+use App\Jobs\CreateBiteshipShipmentJob;
 use App\Models\Order;
+use App\Models\OrderShipment;
+use App\Services\Shipping\BiteshipService;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class IncomingOnlineOrders
 {
-    public function claim(User $actor, int $orderId): void
+    public function process(User $actor, int $orderId, BiteshipService $biteship): OrderShipment
     {
-        DB::transaction(function () use ($actor, $orderId) {
+        $token = (string) Str::uuid();
+        $shipmentId = DB::transaction(function () use ($actor, $orderId, $token) {
             $user = $this->lockCrew($actor);
             $order = Order::without('payments')->whereKey($orderId)->lockForUpdate()->firstOrFail();
             $this->assertEligible($order, $user);
+            $shipment = $order->shipment()->lockForUpdate()->first();
+            if (! $shipment || $shipment->biteship_order_id
+                || ! in_array($shipment->crew_allocation_status, [null, OrderShipment::ALLOCATION_FAILED], true)) {
+                throw ValidationException::withMessages(['order' => 'This shipment is already allocated or requires reconciliation.']);
+            }
+
             $order->pic_id = $user->id;
             $order->save();
-        });
-    }
+            $shipment->update([
+                'crew_allocation_status' => OrderShipment::ALLOCATION_SENDING,
+                'crew_allocation_token' => $token,
+                'crew_allocation_error' => null,
+            ]);
 
-    public function createBatch(User $actor, array $ids): CrewShipmentBatch
-    {
-        $data = Validator::make(['order_ids' => $ids], [
-            'order_ids' => ['required', 'array', 'min:1', 'max:10'],
-            'order_ids.*' => ['required', 'integer', 'distinct'],
-        ])->validate();
-        $ids = $data['order_ids'];
-        sort($ids);
-
-        $batch = DB::transaction(function () use ($ids, $actor) {
-            $user = $this->lockCrew($actor);
-            $orders = Order::without('payments')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get();
-            if ($orders->count() !== count($ids)) {
-                throw ValidationException::withMessages(['order_ids' => 'One or more orders no longer exist.']);
-            }
-
-            foreach ($orders as $order) {
-                $this->assertEligible($order, $user);
-                if (! $order->shipment || $order->shipment->biteship_order_id ||
-                    $order->crewShipmentItems()->whereIn('status', ['queued', 'sending', 'unknown', 'created'])->exists()) {
-                    throw ValidationException::withMessages(['order_ids' => 'An order is already allocated or has an unresolved shipment.']);
-                }
-            }
-
-            $batch = CrewShipmentBatch::create(['user_id' => $user->id, 'status' => 'queued']);
-            foreach ($orders as $order) {
-                $order->pic_id = $user->id;
-                $order->save();
-                $batch->items()->create(['order_id' => $order->id, 'status' => 'queued']);
-            }
-
-            return $batch;
+            return $shipment->id;
         });
 
-        ProcessCrewShipmentBatch::dispatch($batch->id);
+        (new CreateBiteshipShipmentJob($shipmentId, $token))->handle($biteship);
 
-        return $batch;
+        return OrderShipment::findOrFail($shipmentId);
     }
 
     private function lockCrew(User $actor): User
@@ -78,7 +58,7 @@ class IncomingOnlineOrders
             || $order->payment !== 'midtrans'
             || ! $order->payments()->where('payment', 'like', 'midtrans-%')->exists()
             || ($order->pic_id !== null && $order->pic_id !== $user->id)) {
-            throw ValidationException::withMessages(['order_ids' => 'An order is not available for this crew member.']);
+            throw ValidationException::withMessages(['order' => 'This order is not available for this crew member.']);
         }
     }
 }

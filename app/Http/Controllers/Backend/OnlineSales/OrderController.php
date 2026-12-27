@@ -4,7 +4,6 @@ namespace App\Http\Controllers\Backend\OnlineSales;
 
 use App\Http\Controllers\Controller;
 use App\Jobs\CreateBiteshipShipmentJob;
-use App\Models\CrewShipmentBatchItem;
 use App\Models\Order;
 use App\Models\OrderShipment;
 use App\Services\Shipping\BiteshipService;
@@ -25,8 +24,8 @@ class OrderController extends Controller
     public function show(Order $order)
     {
         $order->load('orderItems.product', 'customer', 'store', 'shipment.histories', 'shipment.customerAddress');
-        $needsReconciliation = $order->crew_fulfillment
-            && $order->crewShipmentItems()->where('status', 'unknown')->exists();
+        $needsReconciliation = $order->crew_fulfillment && $order->shipment
+            && in_array($order->shipment->crew_allocation_status, [OrderShipment::ALLOCATION_UNKNOWN, OrderShipment::ALLOCATION_SENDING], true);
 
         return view('backend.online-sales.order.show', compact('order', 'needsReconciliation'));
     }
@@ -59,14 +58,17 @@ class OrderController extends Controller
 
         DB::transaction(function () use ($order, $data, $external, $request) {
             $locked = Order::without('payments')->whereKey($order->id)->lockForUpdate()->firstOrFail();
-            $item = CrewShipmentBatchItem::where('order_id', $locked->id)->where('status', 'unknown')
-                ->latest('id')->lockForUpdate()->first();
             $shipment = $locked->shipment()->lockForUpdate()->first();
-            if (! $item || ! $shipment || $shipment->biteship_order_id) {
+            if (! $shipment || $shipment->biteship_order_id
+                || ! in_array($shipment->crew_allocation_status, [OrderShipment::ALLOCATION_UNKNOWN, OrderShipment::ALLOCATION_SENDING], true)) {
                 throw ValidationException::withMessages(['resolution' => 'The shipment is no longer awaiting reconciliation.']);
             }
             if ($data['resolution'] === 'not_created') {
-                $item->update(['status' => 'failed', 'error' => 'Administrator verified that no shipment was created.']);
+                $shipment->update([
+                    'crew_allocation_status' => OrderShipment::ALLOCATION_FAILED,
+                    'crew_allocation_error' => 'Administrator verified that no shipment was created.',
+                    'crew_allocation_token' => null,
+                ]);
             } else {
                 $shipment->update([
                     'biteship_order_id' => $external['id'],
@@ -74,6 +76,9 @@ class OrderController extends Controller
                     'waybill_id' => $external['courier']['waybill_id'] ?? null,
                     'status' => $external['status'] ?? OrderShipment::STATUS_CONFIRMED,
                     'raw_response' => $external,
+                    'crew_allocation_status' => OrderShipment::ALLOCATION_CREATED,
+                    'crew_allocation_error' => null,
+                    'crew_allocation_token' => null,
                 ]);
                 $shipment->histories()->create([
                     'status' => $shipment->status,
@@ -82,7 +87,6 @@ class OrderController extends Controller
                 ]);
                 Order::whereKey($locked->id)->where('status', config('enums.order_status.pending'))
                     ->update(['status' => config('enums.order_status.processing')]);
-                $item->update(['status' => 'created', 'error' => null]);
             }
             Log::notice('Crew shipment reconciled by administrator.', [
                 'order_id' => $locked->id,

@@ -23,12 +23,16 @@
         </div>
     </header>
     <main class="container-fluid px-4">
-        <div id="crew-batches" data-base-url="{{ route('crew.incoming-online.index') }}" data-csrf="{{ csrf_token() }}"></div>
+        <div id="crew-incoming" data-count-url="{{ route('crew.incoming-online.count') }}">
+            <p>Pending online orders: <span class="badge bg-primary" data-crew-count>Loading</span></p>
+            <div class="alert d-none" role="status" aria-live="polite" data-crew-message></div>
+        </div>
         <div class="card mb-4">
             <div class="card-header"><strong>Incoming Online Orders</strong></div>
             <div class="card-body">
                 <p>Pending orders are paid and awaiting shipment. Pickup may begin immediately after allocation.</p>
-                <p>Select up to 10 orders marked Ready using the table checkboxes, then choose Allocate selected orders.</p>
+                <p>Process orders one at a time. Copy the Biteship order ID or waybill ID to find the order and print its label in the Biteship dashboard.</p>
+                <p>The waybill may arrive later. The table refreshes automatically.</p>
                 @livewire('crew.incoming-online-order-table')
             </div>
         </div>

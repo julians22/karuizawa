@@ -16,6 +16,10 @@ class OrderShipment extends Model
     const STATUS_RETURNED = 'returned';
     const STATUS_CANCELLED = 'cancelled';
     const STATUS_COURIER_NOT_FOUND = 'courier_not_found';
+    const ALLOCATION_SENDING = 'sending';
+    const ALLOCATION_FAILED = 'failed';
+    const ALLOCATION_UNKNOWN = 'unknown';
+    const ALLOCATION_CREATED = 'created';
 
     protected $fillable = [
         'order_id',
@@ -42,6 +46,9 @@ class OrderShipment extends Model
         'note',
         'raw_request',
         'raw_response',
+        'crew_allocation_status',
+        'crew_allocation_token',
+        'crew_allocation_error',
     ];
 
     protected $casts = [

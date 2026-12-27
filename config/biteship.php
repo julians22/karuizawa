@@ -3,8 +3,6 @@
 return [
     'base_url' => env('BITESHIP_BASE_URL', 'https://api.biteship.com'),
     'api_key' => env('BITESHIP_API_KEY'),
-    'label_hosts' => array_filter(array_map('trim', explode(',', env('BITESHIP_LABEL_HOSTS', 'biteship.com')))),
-
     // When configured, these identify the incoming webhook header and its shared-secret value.
     'webhook_signature_key' => env('BITESHIP_WEBHOOK_SIGNATURE_KEY'),
     'webhook_signature_secret' => env('BITESHIP_WEBHOOK_SIGNATURE_SECRET'),

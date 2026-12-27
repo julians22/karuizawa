@@ -1,3 +1,6 @@
-@if ($eligible && $order->pic_id === null)
-    <button type="button" class="btn btn-sm btn-outline-primary" wire:click="claim({{ $order->id }})">Claim</button>
+@if ($eligible)
+    <button type="button" class="btn btn-sm btn-outline-primary" wire:click="process({{ $order->id }})" wire:loading.attr="disabled" data-crew-process>
+        <span wire:loading.remove wire:target="process({{ $order->id }})">Process</span>
+        <span wire:loading wire:target="process({{ $order->id }})">Processing...</span>
+    </button>
 @endif

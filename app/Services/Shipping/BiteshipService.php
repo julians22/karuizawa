@@ -77,7 +77,7 @@ class BiteshipService
      */
     public function createOrder(array $payload): array
     {
-        $response = $this->client()->post('/v1/orders', $payload);
+        $response = $this->client()->timeout(30)->post('/v1/orders', $payload);
 
         if (!$response->successful()) {
             Log::error('Biteship createOrder failed', ['status' => $response->status()]);
@@ -89,23 +89,6 @@ class BiteshipService
             'request' => $payload,
             'response' => $response->json() ?? [],
         ];
-    }
-
-    public function createBulkShippingLabels(array $orderIds): array
-    {
-        return $this->responseData($this->client()->timeout(30)->post('/v1/bulk_shipping_labels', [
-            'order_ids' => $orderIds,
-            'settings' => [
-                'paper_size' => '10x15cm',
-                'items_shown' => true,
-                'censor_receiver_name' => true,
-            ],
-        ]));
-    }
-
-    public function getBulkShippingLabels(string $labelId): array
-    {
-        return $this->responseData($this->client()->timeout(30)->get('/v1/bulk_shipping_labels/' . rawurlencode($labelId)));
     }
 
     public function getOrder(string $orderId): array

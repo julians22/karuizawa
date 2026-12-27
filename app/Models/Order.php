@@ -69,11 +69,6 @@ class Order extends Model
         return $this->belongsTo(User::class, 'pic_id');
     }
 
-    public function crewShipmentItems()
-    {
-        return $this->hasMany(CrewShipmentBatchItem::class);
-    }
-
     public function payments()
     {
         return $this->hasMany(Payment::class);
@@ -109,7 +104,11 @@ class Order extends Model
     {
         return $query->visibleToCrew($user)->where('orders.source', 'online')
             ->where(fn ($query) => $query->where('orders.status', config('enums.order_status.pending'))
-                ->orWhere(fn ($query) => $query->where('orders.status', config('enums.order_status.processing'))->where('orders.pic_id', $user->id)));
+                ->orWhere(fn ($query) => $query->whereIn('orders.status', [
+                    config('enums.order_status.processing'),
+                    config('enums.order_status.completed'),
+                    config('enums.order_status.cancelled'),
+                ])->where('orders.pic_id', $user->id)));
     }
 
     public function isOnline(): bool
