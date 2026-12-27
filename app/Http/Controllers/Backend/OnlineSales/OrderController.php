@@ -124,12 +124,11 @@ class OrderController extends Controller
     {
         $order->load('shipment');
 
-        if (!$order->shipment || !$order->shipment->waybill_id) {
-            return back()->withFlashDanger(__('No waybill number available yet for this order.'));
+        if (!$order->shipment || !$order->shipment->biteship_tracking_id) {
+            return back()->withFlashDanger(__('No tracking ID available yet for this order.'));
         }
 
-        $courierCode = $order->shipment->courier_company;
-        $tracking = $biteship->trackOrder($order->shipment->waybill_id, $courierCode);
+        $tracking = $biteship->trackOrder($order->shipment->biteship_tracking_id);
 
         return back()->with('tracking', $tracking);
     }

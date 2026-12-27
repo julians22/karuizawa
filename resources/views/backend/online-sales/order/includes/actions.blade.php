@@ -28,7 +28,7 @@
     </form>
 @endif
 
-@if ($shipment?->waybill_id)
+@if ($shipment?->biteship_tracking_id)
     <x-utils.form-button :action="route('admin.online-sales.order.track-shipment', [$order])" method="post" name="confirm-item" button-class="btn btn-sm btn-secondary">
         @lang('Track Shipment')
     </x-utils.form-button>

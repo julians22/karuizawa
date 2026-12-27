@@ -106,9 +106,9 @@ class BiteshipService
         return $data;
     }
 
-    public function trackOrder(string $waybillId, string $courierCode): array
+    public function trackOrder(string $trackingId): array
     {
-        $response = $this->client()->get("/v1/trackings/{$waybillId}/couriers/{$courierCode}");
+        $response = $this->client()->get('/v1/trackings/' . rawurlencode($trackingId));
 
         return $response->json() ?? [];
     }
