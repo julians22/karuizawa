@@ -795,16 +795,96 @@ class CrewFulfillmentTest extends TestCase
         DB::table('orders')->update(['created_at' => now(), 'updated_at' => now()]);
         DB::table('order_shipments')->where('id', 2)->update([
             'status' => 'courier_not_found', 'biteship_order_id' => 'ship-2', 'waybill_id' => 'WB-2',
-            'crew_allocation_status' => 'created',
+            'biteship_tracking_id' => 'tracking-2', 'crew_allocation_status' => 'created',
         ]);
         DB::table('order_shipments')->where('id', 3)->update(['status' => 'cancelled']);
         $this->actingAs($this->crew(4));
         Livewire::test(OrderTable::class)
             ->assertSee('ONL-1')->assertSee('Process')->assertSee('Reprocess')
             ->assertSee('Contact the customer immediately and process the refund in Midtrans.')
-            ->assertSeeHtml('data-shipment-copy="ship-2"')->assertSeeHtml('data-shipment-copy="WB-2"');
+            ->assertSeeHtml('data-shipment-copy="ship-2"')->assertSeeHtml('data-shipment-copy="WB-2"')
+            ->assertSeeHtml('href="' . route('admin.online-sales.order.track-shipment', 2) . '"')
+            ->assertDontSeeHtml('href="' . route('admin.online-sales.order.track-shipment', 1) . '"');
         $this->actingAs($this->crew());
         Livewire::test(OrderTable::class)->assertForbidden();
+    }
+
+    public function test_admin_tracking_page_displays_history_and_empty_state(): void
+    {
+        $this->order(1);
+        Schema::create('announcements', function (Blueprint $table) {
+            $table->id();
+            $table->string('area')->nullable();
+            $table->boolean('enabled');
+            $table->timestamp('starts_at')->nullable();
+            $table->timestamp('ends_at')->nullable();
+        });
+        DB::table('order_shipments')->where('id', 1)->update(['biteship_tracking_id' => 'tracking-1']);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        Http::fake(['*/v1/trackings/tracking-1' => Http::sequence()
+            ->push(['success' => true, 'history' => [
+                ['status' => 'picked', 'note' => 'Item picked up', 'service_type' => 'instant', 'updated_at' => '2021-03-16T23:43:00+07:00'],
+                ['status' => 'delivered', 'note' => 'Delivered safely', 'service_type' => 'instant', 'updated_at' => '2021-03-17T11:15:00+07:00'],
+            ]])
+            ->push(['success' => true, 'history' => []])]);
+
+        $admin = $this->crew(4);
+        $admin->setRelation('roles', new \Illuminate\Database\Eloquent\Collection());
+        $admin->setRelation('permissions', new \Illuminate\Database\Eloquent\Collection());
+        $this->withoutExceptionHandling()->actingAs($admin)->get('/admin/online-sales/order/1/track-shipment')
+            ->assertOk()->assertSee('ONL-1')->assertSee('picked')->assertSee('Item picked up')
+            ->assertSee('instant')->assertSee('2021-03-16T23:43:00+07:00')
+            ->assertSee('delivered')->assertSee('Delivered safely');
+        $this->get('/admin/online-sales/order/1/track-shipment')
+            ->assertOk()->assertSee('No tracking history available yet.');
+    }
+
+    public function test_admin_tracking_redirects_with_alert_for_unavailable_or_invalid_responses(): void
+    {
+        $this->order(1);
+        DB::table('order_shipments')->where('id', 1)->update(['biteship_tracking_id' => 'tracking-1']);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        Http::fake(['*/v1/trackings/tracking-1' => Http::sequence()
+            ->push(['success' => false], 403)
+            ->push(['success' => false], 500)
+            ->push(['success' => false])
+            ->push(['success' => true, 'history' => null])
+            ->push(['success' => true, 'history' => [['note' => ['invalid']]]])
+            ->push('not json')]);
+
+        $this->actingAs($this->crew(4));
+        for ($i = 0; $i < 6; $i++) {
+            $this->get('/admin/online-sales/order/1/track-shipment')
+                ->assertRedirect(route('admin.online-sales.order.index'))
+                ->assertSessionHas('flash_danger', 'Tracking information is unavailable. Please try again later.');
+        }
+    }
+
+    public function test_admin_tracking_redirects_on_connection_failure_or_missing_id(): void
+    {
+        $this->order(1);
+        DB::table('order_shipments')->where('id', 1)->update(['biteship_tracking_id' => 'tracking-1']);
+        $this->withoutMiddleware([
+            \App\Domains\Auth\Http\Middleware\TwoFactorAuthenticationStatus::class,
+            \App\Domains\Auth\Http\Middleware\PasswordExpires::class,
+        ]);
+        Http::fake(function () {
+            throw new \Illuminate\Http\Client\ConnectionException('Connection failed');
+        });
+
+        $this->actingAs($this->crew(4))->get('/admin/online-sales/order/1/track-shipment')
+            ->assertRedirect(route('admin.online-sales.order.index'))
+            ->assertSessionHas('flash_danger', 'Tracking information is unavailable. Please try again later.');
+        DB::table('order_shipments')->where('id', 1)->update(['biteship_tracking_id' => null]);
+        $this->get('/admin/online-sales/order/1/track-shipment')
+            ->assertRedirect(route('admin.online-sales.order.index'))
+            ->assertSessionHas('flash_danger', 'No tracking ID available yet for this order.');
     }
 
     public function test_crew_table_colors_order_and_shipment_statuses(): void

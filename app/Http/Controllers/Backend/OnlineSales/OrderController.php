@@ -125,11 +125,33 @@ class OrderController extends Controller
         $order->load('shipment');
 
         if (!$order->shipment || !$order->shipment->biteship_tracking_id) {
-            return back()->withFlashDanger(__('No tracking ID available yet for this order.'));
+            return redirect()->route('admin.online-sales.order.index')
+                ->withFlashDanger(__('No tracking ID available yet for this order.'));
         }
 
-        $tracking = $biteship->trackOrder($order->shipment->biteship_tracking_id);
+        try {
+            $tracking = $biteship->trackOrder($order->shipment->biteship_tracking_id);
+            if (($tracking['success'] ?? false) !== true || ! is_array($tracking['history'] ?? null)) {
+                throw new RuntimeException('Biteship tracking information is unavailable.');
+            }
 
-        return back()->with('tracking', $tracking);
+            foreach ($tracking['history'] as $entry) {
+                if (! is_array($entry)) {
+                    throw new RuntimeException('Biteship returned invalid tracking history.');
+                }
+                foreach (['status', 'note', 'service_type', 'updated_at'] as $field) {
+                    if (isset($entry[$field]) && ! is_string($entry[$field])) {
+                        throw new RuntimeException('Biteship returned invalid tracking history.');
+                    }
+                }
+            }
+        } catch (HttpClientException|RuntimeException $e) {
+            Log::warning('Biteship tracking lookup failed.', ['order_id' => $order->id, 'error_type' => $e::class]);
+
+            return redirect()->route('admin.online-sales.order.index')
+                ->withFlashDanger(__('Tracking information is unavailable. Please try again later.'));
+        }
+
+        return view('backend.online-sales.order.tracking', compact('order', 'tracking'));
     }
 }

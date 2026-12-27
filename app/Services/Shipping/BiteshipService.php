@@ -108,9 +108,7 @@ class BiteshipService
 
     public function trackOrder(string $trackingId): array
     {
-        $response = $this->client()->get('/v1/trackings/' . rawurlencode($trackingId));
-
-        return $response->json() ?? [];
+        return $this->responseData($this->client()->timeout(30)->get('/v1/trackings/' . rawurlencode($trackingId)));
     }
 
     public function cancelOrder(string $biteshipOrderId, string $reason = 'Cancelled by admin'): array
