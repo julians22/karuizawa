@@ -154,7 +154,7 @@
         </div>
 
         <div v-if="user?.type === 'crew'" class="flex justify-between items-center bg-primary-100 p-6 xl:px-14 py-4">
-            <div>
+            <div class="text-white max-lg:text-sm tracking-wider">
                 <a :href="crew_dashboard_url">
                     INCOMING ONLINE ORDERS
                     <span class="bg-white px-2 py-1 rounded-full text-primary-50 text-xs" :aria-label="pendingOnlineCount === null ? 'Pending count unavailable' : `${pendingOnlineCount} pending orders`">{{ pendingOnlineCount ?? '!' }}</span>
