@@ -65,6 +65,7 @@ class OrderController extends Controller
                 });
             })
             ->where('crew_fulfillment', false)
+            ->offline()
             ->orderBy('created_at', 'desc')
             ->paginate(5);
 

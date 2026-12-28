@@ -7,6 +7,7 @@ use App\Models\Traits\Uniqueid;
 use App\Models\Traits\WithoutAppends;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder;
 
 class Order extends Model
 {
@@ -84,9 +85,14 @@ class Order extends Model
         return $this->hasOne(OrderShipment::class);
     }
 
-    public function scopeOnline($query)
+    public function scopeOnline(Builder $query)
     {
         return $query->where('source', 'online');
+    }
+
+    public function scopeOffline(Builder $query)
+    {
+        return $query->where('source', 'offline');
     }
 
     public function scopePendingOnline($query)
