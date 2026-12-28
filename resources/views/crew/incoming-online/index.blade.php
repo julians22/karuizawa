@@ -27,7 +27,7 @@
             <p>Pending online orders: <span class="bg-primary badge" data-crew-count>Loading</span></p>
             <div class="alert d-none" role="status" aria-live="polite" data-crew-message></div>
         </div>
-        <div class="bg-info mb-4 card">
+        <div class="mb-4 card">
             <div class="card-header"><strong>Incoming Online Orders</strong></div>
             <div class="card-body">
                 <div class="alert alert-info">
