@@ -9,31 +9,33 @@
     @livewireStyles
 </head>
 <body class="bg-light">
-    <header class="header mb-4">
-        <div class="container-fluid px-4 d-flex justify-content-between align-items-center">
+    <header class="mb-4 header">
+        <div class="d-flex align-items-center justify-content-between px-4 container-fluid">
             <a class="header-brand" href="{{ route('crew.index') }}">Incoming Online Orders</a>
             <nav class="d-flex gap-3">
                 <a href="{{ route('frontend.user.booking') }}">Customer Booking</a>
                 <a href="{{ route('crew.dashboard') }}">Profile</a>
                 <form method="POST" action="{{ route('frontend.auth.logout') }}">
                     @csrf
-                    <button class="btn btn-link p-0" type="submit">Logout</button>
+                    <button class="p-0 btn btn-link" type="submit">Logout</button>
                 </form>
             </nav>
         </div>
     </header>
-    <main class="container-fluid px-4">
+    <main class="px-4 container-fluid">
         <div id="crew-incoming" data-count-url="{{ route('crew.incoming-online.count') }}">
-            <p>Pending online orders: <span class="badge bg-primary" data-crew-count>Loading</span></p>
+            <p>Pending online orders: <span class="bg-primary badge" data-crew-count>Loading</span></p>
             <div class="alert d-none" role="status" aria-live="polite" data-crew-message></div>
         </div>
-        <div class="card mb-4">
+        <div class="bg-info mb-4 card">
             <div class="card-header"><strong>Incoming Online Orders</strong></div>
             <div class="card-body">
-                <p>Pending orders are paid and awaiting shipment. Pickup may begin immediately after allocation.</p>
-                <p>Process orders one at a time. Copy the Biteship order ID or waybill ID to find the order and print its label in the Biteship dashboard.</p>
-                <p>Reprocess paid orders with courier not found, including orders assigned to another user.</p>
-                <p>The waybill may arrive later. The table refreshes automatically.</p>
+                <div class="alert alert-info">
+                    <p>Pending orders are paid and awaiting shipment. Pickup may begin immediately after allocation.</p>
+                    <p>Process orders one at a time. Copy the Biteship order ID or waybill ID to find the order and print its label in the Biteship dashboard.</p>
+                    <p>Reprocess paid orders with courier not found, including orders assigned to another user.</p>
+                    <p>The waybill may arrive later. The table refreshes automatically.</p>
+                </div>
                 @livewire('crew.incoming-online-order-table')
             </div>
         </div>
