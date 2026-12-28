@@ -19,7 +19,7 @@ class CreateBiteshipShipmentJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public function __construct(protected int $orderShipmentId, protected ?string $allocationToken = null)
+    public function __construct(protected int $orderShipmentId, protected ?string $allocationToken = null, protected bool $reprocess = false)
     {
     }
 
@@ -42,9 +42,10 @@ class CreateBiteshipShipmentJob implements ShouldQueue
         $actor = User::without(['roles', 'permissions', 'store', 'personalData'])->find($order->pic_id);
         $crew = $actor && $actor->isType(User::TYPE_CREW);
         if (! $actor || ! $actor->active || (! $crew && ! $actor->isType(User::TYPE_ADMIN))
-            || ($crew && ! $order->crew_fulfillment)
+            || ($crew && ! $this->reprocess && ! $order->crew_fulfillment)
             || $order->pic_id !== $actor->id || ! $order->isOnline()
-            || ! in_array($order->status, $crew
+            || ($this->reprocess && $shipment->status !== OrderShipment::STATUS_COURIER_NOT_FOUND)
+            || ! in_array($order->status, $crew && ! $this->reprocess
                 ? [config('enums.order_status.pending')]
                 : [config('enums.order_status.pending'), config('enums.order_status.processing')], true)
             || in_array($shipment->status, [OrderShipment::STATUS_CANCELLED, 'canceled'], true) || $order->payment !== 'midtrans'

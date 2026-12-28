@@ -107,13 +107,19 @@ class Order extends Model
 
     public function scopeCrewIncoming($query, User $user)
     {
-        return $query->visibleToCrew($user)->where('orders.source', 'online')
-            ->where(fn ($query) => $query->where('orders.status', config('enums.order_status.pending'))
+        return $query->where('orders.source', 'online')
+            ->where(fn ($query) => $query
+                ->where(fn ($query) => $query->visibleToCrew($user)->where('orders.status', config('enums.order_status.pending')))
                 ->orWhere(fn ($query) => $query->whereIn('orders.status', [
                     config('enums.order_status.processing'),
                     config('enums.order_status.completed'),
                     config('enums.order_status.cancelled'),
-                ])->where('orders.pic_id', $user->id)));
+                ])->where('orders.pic_id', $user->id))
+                ->orWhere(fn ($query) => $query
+                    ->whereIn('orders.status', [config('enums.order_status.pending'), config('enums.order_status.processing')])
+                    ->where('orders.payment', 'midtrans')
+                    ->whereHas('payments', fn ($query) => $query->where('payment', 'like', 'midtrans-%'))
+                    ->whereHas('shipment', fn ($query) => $query->where('status', OrderShipment::STATUS_COURIER_NOT_FOUND))));
     }
 
     public function isOnline(): bool

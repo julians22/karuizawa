@@ -105,8 +105,7 @@ class OrderController extends Controller
                 $request->user(),
                 $order->id,
                 $biteship,
-                $request->boolean('reprocess'),
-                $request->boolean('confirmation')
+                $request->boolean('reprocess')
             );
         } catch (ValidationException $e) {
             return back()->withFlashDanger($e->validator->errors()->first());

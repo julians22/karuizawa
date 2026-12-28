@@ -32,6 +32,7 @@
             <div class="card-body">
                 <p>Pending orders are paid and awaiting shipment. Pickup may begin immediately after allocation.</p>
                 <p>Process orders one at a time. Copy the Biteship order ID or waybill ID to find the order and print its label in the Biteship dashboard.</p>
+                <p>Reprocess paid orders with courier not found, including orders assigned to another user.</p>
                 <p>The waybill may arrive later. The table refreshes automatically.</p>
                 @livewire('crew.incoming-online-order-table')
             </div>

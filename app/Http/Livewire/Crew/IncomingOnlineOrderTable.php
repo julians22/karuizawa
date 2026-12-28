@@ -80,6 +80,7 @@ class IncomingOnlineOrderTable extends DataTableComponent
             Column::make('Order Date', 'order_date')->sortable(),
             Column::make('Actions')->label(fn ($row) => view('crew.incoming-online.includes.actions', [
                 'order' => $row, 'eligible' => $this->isEligible($row),
+                'reprocess' => IncomingOnlineOrders::canReprocess($row),
             ])),
         ];
     }
@@ -88,14 +89,28 @@ class IncomingOnlineOrderTable extends DataTableComponent
     {
         return $order->status === config('enums.order_status.pending')
             && $order->payment === 'midtrans' && $order->confirmed_payment
-            && $order->shipment && ! $order->shipment->biteship_order_id
+            && $order->crew_fulfillment
+            && ($order->pic_id === null || $order->pic_id === auth()->id())
+            && $order->shipment && $order->shipment->status !== OrderShipment::STATUS_COURIER_NOT_FOUND
+            && ! in_array($order->shipment->status, [OrderShipment::STATUS_CANCELLED, 'canceled'], true)
+            && ! $order->shipment->biteship_order_id
             && in_array($order->shipment->crew_allocation_status, [null, OrderShipment::ALLOCATION_FAILED], true);
     }
 
     public function process(int $id, IncomingOnlineOrders $incoming, BiteshipService $biteship): void
     {
+        $this->runProcess($id, $incoming, $biteship, false);
+    }
+
+    public function reprocess(int $id, IncomingOnlineOrders $incoming, BiteshipService $biteship): void
+    {
+        $this->runProcess($id, $incoming, $biteship, true);
+    }
+
+    private function runProcess(int $id, IncomingOnlineOrders $incoming, BiteshipService $biteship, bool $reprocess): void
+    {
         try {
-            $shipment = $incoming->process(auth()->user(), $id, $biteship);
+            $shipment = $incoming->process(auth()->user(), $id, $biteship, $reprocess);
             if ($shipment->crew_allocation_status === OrderShipment::ALLOCATION_CREATED && ! $shipment->crew_allocation_error) {
                 $this->dispatch('crew-orders-changed', message: 'Shipment created. Copy its IDs to find it in Biteship.');
             } else {

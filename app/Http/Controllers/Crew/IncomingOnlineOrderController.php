@@ -44,8 +44,11 @@ class IncomingOnlineOrderController extends Controller
                 'allocation_error' => $order->shipment?->crew_allocation_error,
                 'eligible' => $order->status === config('enums.order_status.pending')
                     && $order->payment === 'midtrans' && $order->confirmed_payment
+                    && $order->crew_fulfillment && ($order->pic_id === null || $order->pic_id === $request->user()->id)
                     && $order->shipment && ! $order->shipment->biteship_order_id
+                    && ! in_array($order->shipment->status, [OrderShipment::STATUS_COURIER_NOT_FOUND, OrderShipment::STATUS_CANCELLED, 'canceled'], true)
                     && in_array($order->shipment->crew_allocation_status, [null, OrderShipment::ALLOCATION_FAILED], true),
+                'reprocess_eligible' => IncomingOnlineOrders::canReprocess($order),
                 'items' => $order->orderItems->map(fn ($item) => [
                     'name' => $item->product?->product_name ?? $item->product?->name ?? 'Item',
                     'quantity' => $item->quantity,
@@ -63,7 +66,8 @@ class IncomingOnlineOrderController extends Controller
 
     public function process(Request $request, Order $order, IncomingOnlineOrders $incoming, BiteshipService $biteship)
     {
-        $shipment = $incoming->process($request->user(), $order->id, $biteship);
+        $validated = $request->validate(['reprocess' => ['sometimes', 'boolean']]);
+        $shipment = $incoming->process($request->user(), $order->id, $biteship, $validated['reprocess'] ?? false);
         if ($shipment->crew_allocation_status !== OrderShipment::ALLOCATION_CREATED || $shipment->crew_allocation_error) {
             return response()->json([
                 'message' => $shipment->crew_allocation_error ?? 'Shipment outcome requires administrator reconciliation.',

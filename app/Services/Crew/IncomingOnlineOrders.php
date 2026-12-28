@@ -7,52 +7,37 @@ use App\Jobs\CreateBiteshipShipmentJob;
 use App\Models\Order;
 use App\Models\OrderShipment;
 use App\Services\Shipping\BiteshipService;
-use Illuminate\Http\Client\HttpClientException;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use RuntimeException;
 
 class IncomingOnlineOrders
 {
-    public function process(User $actor, int $orderId, BiteshipService $biteship, bool $reprocess = false, bool $confirmed = false): OrderShipment
+    public static function canReprocess(Order $order): bool
     {
-        $admin = $actor->isType(User::TYPE_ADMIN);
-        $verified = null;
-        if ($reprocess && $admin) {
-            abort_unless($actor->active, 403);
-            $order = Order::without('payments')->with('shipment')->findOrFail($orderId);
-            if ($order->shipment?->biteship_order_id) {
-                if (! $confirmed) {
-                    throw ValidationException::withMessages(['order' => 'Confirm the previous shipment was checked with Biteship.']);
-                }
-                try {
-                    $verified = $biteship->getOrder($order->shipment->biteship_order_id);
-                } catch (HttpClientException|RuntimeException $exception) {
-                    Log::error('Biteship reprocessing verification failed.', ['order_id' => $order->id, 'error_type' => $exception::class]);
-                    throw ValidationException::withMessages(['order' => 'Could not verify the Biteship order.']);
-                }
-                if (($verified['id'] ?? null) !== $order->shipment->biteship_order_id
-                    || ($verified['reference_id'] ?? null) !== $order->order_number
-                    || ($verified['status'] ?? null) !== OrderShipment::STATUS_COURIER_NOT_FOUND) {
-                    throw ValidationException::withMessages(['order' => 'Biteship did not confirm courier not found for this order.']);
-                }
-            }
-        }
+        $shipment = $order->shipment;
 
+        return $order->isOnline() && $order->payment === 'midtrans' && $order->confirmed_payment
+            && in_array($order->status, [config('enums.order_status.pending'), config('enums.order_status.processing')], true)
+            && $shipment && $shipment->status === OrderShipment::STATUS_COURIER_NOT_FOUND
+            && in_array($shipment->crew_allocation_status, [null, OrderShipment::ALLOCATION_FAILED, OrderShipment::ALLOCATION_CREATED], true)
+            && ($shipment->biteship_order_id
+                ? ! $shipment->crew_allocation_error
+                : $shipment->crew_allocation_status !== OrderShipment::ALLOCATION_CREATED);
+    }
+
+    public function process(User $actor, int $orderId, BiteshipService $biteship, bool $reprocess = false): OrderShipment
+    {
         $token = (string) Str::uuid();
-        $shipmentId = DB::transaction(function () use ($actor, $orderId, $token, $reprocess, $verified) {
+        $shipmentId = DB::transaction(function () use ($actor, $orderId, $token, $reprocess) {
             $user = $this->lockActor($actor);
             $order = Order::without('payments')->whereKey($orderId)->lockForUpdate()->firstOrFail();
-            $this->assertEligible($order, $user);
             $shipment = $order->shipment()->lockForUpdate()->first();
-            $retryExisting = $user->isType(User::TYPE_ADMIN) && $reprocess && $shipment
-                && $shipment->status === OrderShipment::STATUS_COURIER_NOT_FOUND
-                && $shipment->biteship_order_id && ($verified['id'] ?? null) === $shipment->biteship_order_id
-                && ($verified['reference_id'] ?? null) === $order->order_number;
+            $this->assertEligible($order, $user, $reprocess);
+            $retryExisting = $reprocess && $shipment && $shipment->biteship_order_id;
             if (! $shipment || in_array($shipment->status, [OrderShipment::STATUS_CANCELLED, 'canceled'], true)
-                || ($reprocess && (! $user->isType(User::TYPE_ADMIN) || $shipment->status !== OrderShipment::STATUS_COURIER_NOT_FOUND))
+                || ($reprocess && $shipment->status !== OrderShipment::STATUS_COURIER_NOT_FOUND)
+                || (! $reprocess && $shipment->status === OrderShipment::STATUS_COURIER_NOT_FOUND)
                 || ($shipment->biteship_order_id && ! $retryExisting)
                 || ! in_array($shipment->crew_allocation_status, $retryExisting
                     ? [null, OrderShipment::ALLOCATION_FAILED, OrderShipment::ALLOCATION_CREATED]
@@ -64,20 +49,18 @@ class IncomingOnlineOrders
             if ($retryExisting) {
                 $shipment->histories()->create([
                     'status' => $shipment->status,
-                    'note' => 'Previous shipment verified by administrator before reprocessing',
+                    'note' => 'Previous shipment replaced after courier not found',
                     'raw_payload' => [
                         'biteship_order_id' => $shipment->biteship_order_id,
                         'waybill_id' => $shipment->waybill_id,
                         'biteship_tracking_id' => $shipment->biteship_tracking_id,
-                        'verified_order' => $verified,
-                        'admin_id' => $user->id,
+                        'actor_id' => $user->id,
                     ],
                 ]);
                 $shipment->fill([
                     'biteship_order_id' => null,
                     'biteship_tracking_id' => null,
                     'waybill_id' => null,
-                    'status' => OrderShipment::STATUS_PENDING,
                 ]);
             }
             $order->pic_id = $user->id;
@@ -92,7 +75,7 @@ class IncomingOnlineOrders
             return $shipment->id;
         });
 
-        (new CreateBiteshipShipmentJob($shipmentId, $token))->handle($biteship);
+        (new CreateBiteshipShipmentJob($shipmentId, $token, $reprocess))->handle($biteship);
 
         return OrderShipment::findOrFail($shipmentId);
     }
@@ -107,12 +90,12 @@ class IncomingOnlineOrders
         return $user;
     }
 
-    private function assertEligible(Order $order, User $user): void
+    private function assertEligible(Order $order, User $user, bool $reprocess): void
     {
         $crew = $user->isType(User::TYPE_CREW);
         if (! $order->isOnline()
-            || ($crew && (! $order->crew_fulfillment || ($order->pic_id !== null && $order->pic_id !== $user->id)))
-            || ! in_array($order->status, $crew
+            || ($crew && ! $reprocess && (! $order->crew_fulfillment || ($order->pic_id !== null && $order->pic_id !== $user->id)))
+            || ! in_array($order->status, $crew && ! $reprocess
                 ? [config('enums.order_status.pending')]
                 : [config('enums.order_status.pending'), config('enums.order_status.processing')], true)
             || $order->payment !== 'midtrans'
